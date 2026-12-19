@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "My Job Autofill",
+  "version": "0.1.0",
+  "description": "Fill job application forms using your local profile.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "My Job Autofill",
+    "default_popup": "popup.html"
+  },
+  "options_page": "options.html"
+}

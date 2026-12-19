@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <body>
+    <form id="applicationForm" class="custom-form">
+      <fieldset>
+        <legend>Basic Information</legend>
+        <label for="name">Name</label><input id="name" name="name">
+        <label for="name_bn">নাম</label><input id="name_bn" name="name_bn">
+        <label for="father">Father Name</label><input id="father" name="father">
+        <label for="father_bn">পিতার নাম</label><input id="father_bn" name="father_bn">
+        <label for="mother">Mother Name</label><input id="mother" name="mother">
+        <label for="mother_bn">মাতার নাম</label><input id="mother_bn" name="mother_bn">
+        <label for="dob">Date of Birth</label><input id="dob" name="dob" type="date">
+        <label for="gender">Gender</label>
+        <select id="gender" name="gender">
+          <option value="">Choose</option>
+          <option value="female">Female</option>
+          <option value="male">Male</option>
+        </select>
+        <label for="religion">Religion</label>
+        <select id="religion" name="religion">
+          <option value="">Choose</option><option value="Islam">Islam</option>
+        </select>
+        <label for="nationality">Nationality</label>
+        <select id="nationality" name="nationality">
+          <option value="">Choose</option><option value="Bangladeshi">Bangladeshi</option>
+        </select>
+        <label for="marital_status">Marital Status</label>
+        <select id="marital_status" name="marital_status">
+          <option value="">Choose</option><option value="single">Single</option>
+        </select>
+        <label for="nid_no">NID Number</label><input id="nid_no" name="nid_no">
+        <label for="nid">National ID present</label>
+        <select id="nid" name="nid">
+          <option value="">Choose</option><option value="1">Yes</option><option value="0">No</option>
+        </select>
+        <label for="breg_no">Birth Registration Number</label><input id="breg_no" name="breg_no">
+        <label for="passport_no">Passport Number</label><input id="passport_no" name="passport_no">
+        <label for="mobile">Mobile</label><input id="mobile" name="mobile" type="tel">
+        <label for="confirm_mobile">Confirm Mobile</label><input id="confirm_mobile" name="confirm_mobile" type="tel">
+        <label for="email">Email</label><input id="email" name="email" type="email">
+      </fieldset>
+
+      <fieldset>
+        <legend>Present Address</legend>
+        <label for="present_careof">Care Of</label><input id="present_careof" name="present_careof">
+        <label for="present_village">Village/Road/House</label><input id="present_village" name="present_village">
+        <label for="present_district">District</label>
+        <select id="present_district" name="present_district">
+          <option value="">Choose</option><option value="Dhaka">Dhaka</option>
+        </select>
+        <label for="present_upazila">Upazila</label>
+        <select id="present_upazila" name="present_upazila">
+          <option value="">Choose</option>
+        </select>
+        <label for="present_postoffice">Post Office</label><input id="present_postoffice" name="present_postoffice">
+        <label for="present_postcode">Post Code</label><input id="present_postcode" name="present_postcode" type="number">
+      </fieldset>
+      <label>
+        <input id="same_as_present" name="same_as_present" type="checkbox" onclick="toggleSameAddress(this)">
+        Same as Present Address
+      </label>
+      <fieldset>
+        <legend>Permanent Address</legend>
+        <label for="permanent_careof">Care Of</label><input id="permanent_careof" name="permanent_careof">
+        <label for="permanent_village">Village/Road/House</label><input id="permanent_village" name="permanent_village">
+        <label for="permanent_district">District</label>
+        <select id="permanent_district" name="permanent_district">
+          <option value="">Choose</option><option value="Dhaka">Dhaka</option>
+        </select>
+        <label for="permanent_upazila">Upazila</label>
+        <select id="permanent_upazila" name="permanent_upazila">
+          <option value="">Choose</option>
+        </select>
+        <label for="permanent_postoffice">Post Office</label><input id="permanent_postoffice" name="permanent_postoffice">
+        <label for="permanent_postcode">Post Code</label><input id="permanent_postcode" name="permanent_postcode" type="number">
+      </fieldset>
+
+      <fieldset>
+        <legend>SSC/Equivalent Level</legend>
+        <label for="ssc_exam">Examination</label>
+        <select id="ssc_exam" name="ssc_exam">
+          <option value="">Choose</option><option value="S.S.C">S.S.C</option>
+        </select>
+        <label for="ssc_group">Group</label>
+        <select id="ssc_group" name="ssc_group"><option value="">Choose</option></select>
+        <label for="ssc_roll">Roll</label><input id="ssc_roll" name="ssc_roll">
+        <label for="ssc_reg">Registration</label><input id="ssc_reg" name="ssc_reg">
+        <label for="ssc_board">Board</label>
+        <select id="ssc_board" name="ssc_board">
+          <option value="">Choose</option><option value="Dhaka">Dhaka</option>
+        </select>
+        <label for="ssc_result_type">Result Type</label>
+        <select id="ssc_result_type" name="ssc_result_type">
+          <option value="">Choose</option><option value="GPA5">GPA (out of 5)</option>
+        </select>
+        <label for="ssc_result">Result</label><input id="ssc_result" name="ssc_result" type="number">
+        <label for="ssc_year">Passing Year</label><input id="ssc_year" name="ssc_year" type="number">
+      </fieldset>
+      <fieldset>
+        <legend>HSC/Equivalent Level</legend>
+        <label for="hsc_exam">Examination</label>
+        <select id="hsc_exam" name="hsc_exam">
+          <option value="">Choose</option><option value="H.S.C">H.S.C</option>
+        </select>
+        <label for="hsc_group">Group</label><select id="hsc_group" name="hsc_group"><option value="">Choose</option></select>
+        <label for="hsc_roll">Roll</label><input id="hsc_roll" name="hsc_roll">
+        <label for="hsc_reg">Registration</label><input id="hsc_reg" name="hsc_reg">
+        <label for="hsc_board">Board</label><select id="hsc_board" name="hsc_board"><option value="">Choose</option><option value="Dhaka">Dhaka</option></select>
+        <label for="hsc_result_type">Result Type</label><select id="hsc_result_type" name="hsc_result_type"><option value="">Choose</option><option value="GPA5">GPA (out of 5)</option></select>
+        <label for="hsc_result">Result</label><input id="hsc_result" name="hsc_result" type="number">
+        <label for="hsc_year">Passing Year</label><input id="hsc_year" name="hsc_year" type="number">
+      </fieldset>
+
+      <label><input id="if_applicable_mas" name="if_applicable_mas" type="checkbox" onchange="toggleSection(this, 'masters')"> Masters If Applicable</label>
+      <fieldset id="masters" disabled>
+        <legend>Masters</legend>
+        <label for="mas_exam">Examination</label><select id="mas_exam" name="mas_exam"><option value="">Choose</option></select>
+        <label for="mas_institute">University</label><select id="mas_institute" name="mas_institute"><option value="">Choose</option></select>
+        <label for="mas_subject">Subject</label><select id="mas_subject" name="mas_subject"><option value="">Choose</option></select>
+        <label for="mas_result_type">Result Type</label><select id="mas_result_type" name="mas_result_type"><option value="">Choose</option></select>
+        <label for="mas_result">Result</label><input id="mas_result" name="mas_result" type="number">
+        <label for="mas_year">Passing Year</label><input id="mas_year" name="mas_year" type="number">
+        <label for="mas_duration">Course Duration</label><select id="mas_duration" name="mas_duration"><option value="">Choose</option><option value="04">04 Years</option></select>
+      </fieldset>
+
+      <label><input id="if_applicable_exp" name="if_applicable_exp" type="checkbox" onchange="toggleSection(this, 'experience')"> Experience If Applicable</label>
+      <fieldset id="experience" disabled>
+        <legend>Job Experiences</legend>
+        <div id="experience-rows">
+          <div class="job-row">
+            <label for="organization-0">Organization</label><input id="organization-0" name="job[0][organization]" disabled>
+            <label for="designation-0">Designation</label><input id="designation-0" name="job[0][designation]" disabled>
+            <label for="employment-type-0">Employment Type</label><select id="employment-type-0" name="job[0][employment_type]" disabled><option value="">Choose</option><option value="Private">Private</option></select>
+            <label for="start-date-0">Start Date</label><input id="start-date-0" name="job[0][job_start_date]" type="date" disabled>
+            <label for="end-date-0">End Date</label><input id="end-date-0" name="job[0][job_end_date]" type="date" disabled>
+            <label><input id="currently-working-0" name="job[0][currently_working]" type="checkbox" onclick="toggleCurrentWork(this)" disabled> Currently Working</label>
+            <label for="office-address-0">Office Address</label><input id="office-address-0" name="job[0][office_address]" disabled>
+            <label for="job-description-0">Job Description</label><textarea id="job-description-0" name="job[0][job_description]" disabled></textarea>
+          </div>
+        </div>
+        <button id="addNewJob" type="button" onclick="addNewExp()">ADD MORE</button>
+      </fieldset>
+
+      <label for="captcha">CAPTCHA</label><input id="captcha" name="captcha" autocomplete="off">
+      <label><input type="checkbox" name="declaration"> I declare the information is true</label>
+      <button type="submit" name="submitApplication">Submit Application</button>
+    </form>
+
+    <script>
+      function toggleSection(checkbox, sectionId) {
+        document.getElementById(sectionId).disabled = !checkbox.checked;
+        document.getElementById(sectionId).querySelectorAll("input, select, textarea").forEach((control) => {
+          control.disabled = !checkbox.checked;
+        });
+      }
+      function toggleSameAddress(checkbox) {
+        if (!checkbox.checked) return;
+        ["careof", "village", "district", "upazila", "postoffice", "postcode"].forEach((suffix) => {
+          const present = document.getElementById("present_" + suffix);
+          const permanent = document.getElementById("permanent_" + suffix);
+          permanent.value = present.value;
+          permanent.disabled = true;
+        });
+      }
+      function toggleCurrentWork(checkbox) {
+        const row = checkbox.closest(".job-row");
+        const endDate = row.querySelector('[name$="[job_end_date]"]');
+        endDate.disabled = checkbox.checked;
+        if (checkbox.checked) endDate.value = new Date().toISOString().slice(0, 10);
+      }
+      function addNewExp() {
+        const rows = document.getElementById("experience-rows");
+        const index = rows.querySelectorAll(".job-row").length;
+        const row = rows.querySelector(".job-row").cloneNode(true);
+        row.querySelectorAll("[name]").forEach((control) => {
+          control.name = control.name.replace(/job\[\d+\]/, "job[" + index + "]");
+          control.id = control.id.replace(/-\d+$/, "-" + index);
+          if (control.type === "checkbox") control.checked = false;
+          else control.value = "";
+        });
+        row.querySelectorAll("label[for]").forEach((label) => {
+          label.htmlFor = label.htmlFor.replace(/-\d+$/, "-" + index);
+        });
+        rows.append(row);
+      }
+      document.getElementById("present_district").addEventListener("change", () => {
+        document.getElementById("present_upazila").innerHTML =
+          '<option value="">Choose</option><option value="Dhaka Sadar">Dhaka Sadar</option>';
+      });
+      document.getElementById("ssc_exam").addEventListener("change", () => {
+        document.getElementById("ssc_group").innerHTML =
+          '<option value="">Choose</option><option value="Science">Science</option>';
+      });
+    </script>
+  </body>
+</html>

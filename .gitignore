@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.vite/
+*.crx
+*.pem
+.env
+.env.*
+profile.json
+*.profile.json
+*.backup.json
+my-job-autofill-backup-*.json
+backups/

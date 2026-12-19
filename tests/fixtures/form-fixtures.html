@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <body>
+    <nav>
+      <form id="site-search" role="search">
+        <input type="search" name="q" placeholder="Search this site" />
+      </form>
+      <input type="text" name="navigationSearch" placeholder="Search" />
+    </nav>
+
+    <main>
+      <form id="application-form">
+        <section>
+          <h2>Personal details</h2>
+          <label for="full-name">Full name</label>
+          <input
+            id="full-name"
+            name="fullName"
+            type="text"
+            required
+            value="PRIVATE_FORM_VALUE_DO_NOT_RETURN"
+          />
+
+          <label for="bengali-name">বাংলা নাম</label>
+          <input id="bengali-name" name="fullNameBn" type="text" />
+
+          <span id="email-label">Email address</span>
+          <input id="email" name="emailAddress" type="email" aria-labelledby="email-label" />
+
+          <label>
+            Mobile number
+            <input name="mobileNumber" type="tel" />
+          </label>
+
+          <textarea name="additionalInformation" aria-label="Additional information"></textarea>
+          <input name="birthDate" type="date" />
+          <input name="recordCount" type="number" />
+          <input name="agreement" type="checkbox" />
+          <input name="gender" type="radio" />
+
+          <label for="country">Country</label>
+          <select id="country" name="country" aria-controls="district">
+            <option value="">Choose country</option>
+            <option value="bd">Bangladesh</option>
+          </select>
+          <label for="district">District</label>
+          <select id="district" name="district" data-dependent-on="country">
+            <option value="">Choose district</option>
+          </select>
+
+          <input type="file" name="attachment" />
+          <input type="file" name="captchaAttachment" />
+          <input type="color" name="favoriteColor" />
+          <input type="hidden" name="csrf_token" value="PRIVATE_SECURITY_VALUE" />
+          <input type="password" name="password" value="PRIVATE_PASSWORD_VALUE" />
+          <input name="captcha_response" type="text" />
+          <input name="verificationCode" type="text" />
+          <input name="authToken" type="text" />
+          <input name="passwordConfirmation" type="text" />
+          <div class="captcha-widget">
+            <img alt="CAPTCHA challenge image" />
+            <label>
+              Answer
+              <input name="challengeAnswer" type="text" />
+            </label>
+          </div>
+          <input id="hidden-by-style" name="hiddenByStyle" type="text" style="display: none" />
+          <div aria-hidden="true">
+            <input id="hidden-by-aria" name="hiddenByAria" type="text" />
+          </div>
+        </section>
+
+        <fieldset>
+          <legend>Employment history</legend>
+          <div class="employment-entry">
+            <label>
+              Organization
+              <input name="organizationOne" type="text" />
+            </label>
+            <label>
+              Designation
+              <input name="designationOne" type="text" />
+            </label>
+          </div>
+          <div class="employment-entry">
+            <label>
+              Organization
+              <input name="organizationTwo" type="text" />
+            </label>
+            <label>
+              Designation
+              <input name="designationTwo" type="text" />
+            </label>
+          </div>
+        </fieldset>
+      </form>
+
+      <form id="login-form">
+        <input name="username" type="text" autocomplete="username" />
+        <input name="password" type="password" autocomplete="current-password" />
+      </form>
+
+      <section id="standalone-region">
+        <h2>Standalone field</h2>
+        <input id="standalone-field" name="unknownApplicationField" type="text" />
+      </section>
+
+      <div id="dynamic-fields"></div>
+    </main>
+  </body>
+</html>
