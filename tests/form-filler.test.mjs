@@ -23,7 +23,7 @@ function textInstruction(field, value, valueKind = "text") {
 test("fills using native setters, dispatches observable events, and restores original values", async () => {
   const document = createDocument(`
     <form>
-      <label for="name">Full name</label><input id="name" name="fullName" value="Old value">
+      <label for="name">Full name</label><input id="name" name="fullName">
       <label for="email">Email address</label><input id="email" name="emailAddress" type="email">
     </form>
   `);
@@ -61,7 +61,7 @@ test("fills using native setters, dispatches observable events, and restores ori
   assert.equal(undone.filledFieldCount, 2);
   assert.equal(undone.undoAvailable, false);
   assert.equal(filler.hasUndo(result.scanId), false);
-  assert.equal(input.value, "Old value");
+  assert.equal(input.value, "");
   assert.equal(document.querySelector("#email").value, "");
 });
 
@@ -72,7 +72,7 @@ test("updates checkbox and radio controls without selecting a final submission a
       <fieldset>
         <legend>Gender</legend>
         <label><input type="radio" name="gender" value="f"> Female</label>
-        <label><input type="radio" name="gender" value="m" checked> Male</label>
+        <label><input type="radio" name="gender" value="m"> Male</label>
       </fieldset>
       <button type="submit">Submit application</button>
     </form>
@@ -108,6 +108,55 @@ test("updates checkbox and radio controls without selecting a final submission a
   assert.equal(document.querySelector('[name="gender"][value="f"]').checked, true);
   assert.equal(document.querySelector('[name="gender"][value="m"]').checked, false);
   assert.equal(document.querySelector("form").dataset.submitted, undefined);
+});
+
+test("does not overwrite existing text, select, or radio values", async () => {
+  const document = createDocument(`
+    <form>
+      <label for="name">Full name</label>
+      <input id="name" name="fullName" value="Typed by user">
+      <label for="district">District</label>
+      <select id="district" name="district">
+        <option value="">Choose</option>
+        <option value="Dhaka" selected>Dhaka</option>
+        <option value="Chattogram">Chattogram</option>
+      </select>
+      <fieldset>
+        <legend>Gender</legend>
+        <label><input type="radio" name="gender" value="female"> Female</label>
+        <label><input type="radio" name="gender" value="male" checked> Male</label>
+      </fieldset>
+    </form>
+  `);
+  const detector = createFormDetector(document);
+  const result = detector.scan();
+  const name = result.fields.find((field) => field.name === "fullName");
+  const district = result.fields.find((field) => field.name === "district");
+  const gender = result.fields.filter((field) => field.name === "gender");
+  const filler = createFormFiller(document, detector);
+
+  const outcome = await filler.fill(result.scanId, [
+    textInstruction(name, "A different name"),
+    { ...textInstruction(district, "Chattogram"), optionValue: "Chattogram" },
+    {
+      proposalId: "gender",
+      fieldKeys: gender.map((field) => field.key),
+      profileKey: "personal.gender",
+      value: "female",
+      valueKind: "text",
+      confidence: 0.96,
+      optionValue: "female",
+      optionFieldKey: gender.find((field) => field.choiceValue === "female").key,
+    },
+  ]);
+
+  assert.equal(outcome.success, false);
+  assert.equal(outcome.skippedFieldCount, 3);
+  assert.equal(document.querySelector("#name").value, "Typed by user");
+  assert.equal(document.querySelector("#district").value, "Dhaka");
+  assert.equal(document.querySelector('[name="gender"][value="male"]').checked, true);
+  assert.equal(document.querySelector('[name="gender"][value="female"]').checked, false);
+  assert.ok(outcome.errors.every((error) => !error.includes("Typed by user")));
 });
 
 test("checkbox activation dispatches page click behavior and remains undoable", async () => {
@@ -241,6 +290,80 @@ test("waits for dependent select options and does not create undo state on timeo
   assert.equal(timedOut.undoAvailable, false);
 });
 
+test("preserves a user selection made while waiting for a dependent option", async () => {
+  const document = createDocument(`
+    <form>
+      <label for="country">Country</label>
+      <select id="country" name="country"><option value="bd">Bangladesh</option></select>
+      <label for="district">District</label>
+      <select id="district" name="district" data-dependent-on="country">
+        <option value="">Choose district</option>
+      </select>
+    </form>
+  `);
+  const detector = createFormDetector(document);
+  const result = detector.scan();
+  const district = result.fields.find((field) => field.name === "district");
+  const filler = createFormFiller(document, detector, 100);
+  const operation = filler.fill(result.scanId, [
+    { ...textInstruction(district, "Dhaka"), optionValue: "dhaka" },
+  ]);
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const select = document.querySelector("#district");
+  const manualOption = document.createElement("option");
+  manualOption.value = "manual";
+  manualOption.textContent = "User selection";
+  select.append(manualOption);
+  select.value = "manual";
+  const targetOption = document.createElement("option");
+  targetOption.value = "dhaka";
+  targetOption.textContent = "Dhaka";
+  select.append(targetOption);
+
+  const outcome = await operation;
+  assert.equal(outcome.success, false);
+  assert.equal(outcome.skippedFieldCount, 1);
+  assert.equal(select.value, "manual");
+  assert.equal(outcome.undoAvailable, false);
+});
+
+test("does not change a parent selection when it would clear an existing dependent value", async () => {
+  const document = createDocument(`
+    <form>
+      <label for="district">District</label>
+      <select id="district" name="district">
+        <option value="">Choose</option><option value="dinajpur">Dinajpur</option>
+      </select>
+      <label for="upazila">Upazila</label>
+      <select id="upazila" name="upazila" data-dependent-on="district">
+        <option value="existing" selected>Existing user choice</option>
+      </select>
+    </form>
+  `);
+  const detector = createFormDetector(document);
+  const result = detector.scan();
+  const district = result.fields.find((field) => field.name === "district");
+  const upazila = result.fields.find((field) => field.name === "upazila");
+  const filler = createFormFiller(document, detector);
+  const outcome = await filler.fill(result.scanId, [
+    {
+      ...textInstruction(district, "Dinajpur"),
+      optionValue: "dinajpur",
+      dependentFieldKeys: [upazila.key],
+    },
+    {
+      ...textInstruction(upazila, "Fulbari"),
+      optionValue: "fulbari",
+      dependentOnFieldKey: district.key,
+    },
+  ]);
+
+  assert.equal(outcome.success, false);
+  assert.equal(document.querySelector("#district").value, "");
+  assert.equal(document.querySelector("#upazila").value, "existing");
+});
+
 test("rechecks fields before filling and leaves removed or protected controls unchanged", async () => {
   const document = createDocument(`
     <form>
@@ -270,7 +393,7 @@ test("does not restore a fill into a control that became hidden", async () => {
   const document = createDocument(`
     <form>
       <label for="name">Full name</label>
-      <div id="field-wrapper"><input id="name" name="fullName" value="Original"></div>
+      <div id="field-wrapper"><input id="name" name="fullName"></div>
     </form>
   `);
   const detector = createFormDetector(document);

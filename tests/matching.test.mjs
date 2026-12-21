@@ -3,6 +3,7 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 import { createFormDetector } from "../src/detection/form-detector.ts";
 import {
+  buildApprovedFieldMappings,
   buildFillInstructions,
   matchProfileToFields,
 } from "../src/matching/match-fields.ts";
@@ -180,6 +181,69 @@ test("reuses an approved mapping only for the exact field signature and reviews 
     { approvedMappings: [approvedMapping] },
   )[0];
   assert.equal(changedSignature.status, "unknown");
+});
+
+test("saves a manually selected mapping and reuses it without another review", () => {
+  const { result } = scan(`
+    <form>
+      <label for="preference">Favorite texture</label>
+      <input id="preference" name="favoriteTexture">
+    </form>
+  `);
+  const profile = createEmptyProfile();
+  profile.personal.fullNameEnglish = "Example Person";
+  const proposal = matchProfileToFields(result.fields, profile)[0];
+  const candidate = proposal.candidates.find(
+    (item) => item.profileKey === "personal.fullNameEnglish",
+  );
+  assert.ok(candidate);
+
+  const mappings = buildApprovedFieldMappings([proposal], {
+    [proposal.id]: {
+      profileKey: candidate.profileKey,
+      approved: true,
+    },
+  });
+  assert.deepEqual(mappings, [
+    {
+      fieldSignature: proposal.fieldSignature,
+      profileKey: "personal.fullNameEnglish",
+    },
+  ]);
+
+  const reused = matchProfileToFields(result.fields, profile, undefined, {
+    approvedMappings: mappings,
+  })[0];
+  assert.equal(reused.status, "high");
+  assert.equal(reused.selectedProfileKey, "personal.fullNameEnglish");
+  assert.equal(buildFillInstructions([reused], {}).length, 1);
+});
+
+test("website adapter rules take precedence over a previously saved mapping", () => {
+  const { result } = scan(`
+    <form>
+      <label for="applicantName">Applicant name</label>
+      <input id="applicantName" name="applicantName">
+    </form>
+  `);
+  const profile = createEmptyProfile();
+  profile.personal.fullNameEnglish = "Example Applicant";
+  profile.personal.fatherNameEnglish = "Example Father";
+  const original = matchProfileToFields(result.fields, profile)[0];
+  const matched = matchProfileToFields(result.fields, profile, undefined, {
+    fieldAliases: [
+      { profileField: "personal.fullNameEnglish", aliases: ["applicantName"] },
+    ],
+    approvedMappings: [
+      {
+        fieldSignature: original.fieldSignature,
+        profileKey: "personal.fatherNameEnglish",
+      },
+    ],
+  })[0];
+
+  assert.equal(matched.status, "high");
+  assert.equal(matched.selectedProfileKey, "personal.fullNameEnglish");
 });
 
 test("reuses an explicitly approved website option only while that exact option remains available", () => {

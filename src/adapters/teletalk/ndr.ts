@@ -70,12 +70,27 @@ const personalAliases = [
   },
   {
     profileField: "personal.birthRegistrationNumber",
-    aliases: ["breg", "breg_no", "birth_registration_no", "birth_registration_number"],
+    aliases: ["breg_no", "birth_registration_no", "birth_registration_number"],
     requiredContextTerms: ["birth registration", "birth certificate"],
   },
   {
     profileField: "personal.passportNumber",
     aliases: ["passport_no", "passport_number"],
+    requiredContextTerms: ["passport"],
+  },
+  {
+    profileField: "personal.hasNidNumber",
+    aliases: ["nid", "has_nid", "national_id_present"],
+    requiredContextTerms: ["nid", "national id", "national identification"],
+  },
+  {
+    profileField: "personal.hasBirthRegistrationNumber",
+    aliases: ["breg", "birth_registration_present", "has_birth_registration"],
+    requiredContextTerms: ["birth registration", "birth certificate"],
+  },
+  {
+    profileField: "personal.hasPassportNumber",
+    aliases: ["passport", "passport_id", "has_passport"],
     requiredContextTerms: ["passport"],
   },
   { profileField: "contact.mobileNumber", aliases: ["mobile", "confirm_mobile"] },
@@ -160,6 +175,12 @@ export const ndrAdapter: WebsiteAdapter = {
   },
   fieldAliases: aliases,
   reviewProfileFields: ["employment.*.currentlyWorking"],
+  conditionallyHiddenFieldNames: [
+    "ssc_result",
+    "hsc_result",
+    "gra_result",
+    "mas_result",
+  ],
   optionAliases: [
     {
       profileField: "personal.nidNumber",
@@ -191,9 +212,6 @@ export const ndrAdapter: WebsiteAdapter = {
     { parentNames: ["ssc_exam"], childNames: ["ssc_group"], timeoutMs: 5_000 },
     { parentNames: ["hsc_exam"], childNames: ["hsc_group"], timeoutMs: 5_000 },
     { parentNames: ["gra_exam"], childNames: ["gra_subject"], timeoutMs: 5_000 },
-    { parentNames: ["gra_institute"], childNames: ["gra_subject"], timeoutMs: 5_000 },
-    { parentNames: ["mas_exam"], childNames: ["mas_subject"], timeoutMs: 5_000 },
-    { parentNames: ["mas_institute"], childNames: ["mas_subject"], timeoutMs: 5_000 },
   ],
   repeatedSections: [
     {

@@ -86,7 +86,14 @@ export interface FormDetector {
   ): () => void;
 }
 
-export function createFormDetector(document: Document): FormDetector {
+export interface FormDetectorOptions {
+  includeConditionallyHiddenControl?: (element: HTMLElement) => boolean;
+}
+
+export function createFormDetector(
+  document: Document,
+  options: FormDetectorOptions = {},
+): FormDetector {
   const fieldKeys = new WeakMap<Element, string>();
   const elementsByKey = new Map<string, HTMLElement>();
   const repeatedGroupIds = new WeakMap<Element, Map<string, string>>();
@@ -123,7 +130,9 @@ export function createFormDetector(document: Document): FormDetector {
       }
     });
 
-    const candidates = elements.filter((element) => isEligibleControl(element, document, ignoredForms));
+    const candidates = elements.filter((element) =>
+      isEligibleControl(element, document, ignoredForms, options),
+    );
     const limitedCandidates = candidates.slice(0, FIELD_LIMIT);
     if (candidates.length > FIELD_LIMIT) {
       errors.push({
@@ -260,6 +269,7 @@ function isEligibleControl(
   element: HTMLElement,
   document: Document,
   ignoredForms: ReadonlySet<HTMLFormElement>,
+  options: FormDetectorOptions,
 ): boolean {
   const tagName = element.tagName.toLowerCase();
   if (tagName !== "input" && tagName !== "textarea" && tagName !== "select") {
@@ -271,10 +281,17 @@ function isEligibleControl(
   if (EXCLUDED_INPUT_TYPES.has(inputType) || NON_FIELD_CONTROLS.has(inputType)) {
     return false;
   }
-  if (control.disabled || ("readOnly" in control && control.readOnly)) {
+  if (
+    (control.disabled && !isPotentialDependentSelect(element, document)) ||
+    ("readOnly" in control && control.readOnly)
+  ) {
     return false;
   }
-  if (!isVisible(element, document) || isInExcludedLandmark(element)) {
+  if (
+    (!isVisible(element, document) &&
+      !isConditionallyVisible(element, document, options.includeConditionallyHiddenControl)) ||
+    isInExcludedLandmark(element)
+  ) {
     return false;
   }
 
@@ -312,6 +329,26 @@ function isEligibleControl(
     return false;
   }
   return true;
+}
+
+function isPotentialDependentSelect(element: HTMLElement, document: Document): boolean {
+  const view = document.defaultView;
+  if (!view || !(element instanceof view.HTMLSelectElement)) {
+    return false;
+  }
+  if (
+    element.hasAttribute("data-dependent") ||
+    element.hasAttribute("data-dependent-on") ||
+    element.hasAttribute("data-parent") ||
+    element.hasAttribute("data-cascade-from")
+  ) {
+    return true;
+  }
+  return [element.name, element.id].some((identifier) =>
+    /^(?:(?:present|permanent)_upazila|(?:ssc|hsc)_group|(?:gra|mas)_subject)$/iu.test(
+      identifier,
+    ),
+  );
 }
 
 function getSecurityContextHints(element: Element): string {
@@ -369,6 +406,50 @@ function isVisible(element: HTMLElement, document: Document): boolean {
       style?.visibility === "hidden" ||
       style?.visibility === "collapse" ||
       style?.contentVisibility === "hidden"
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function isConditionallyVisible(
+  element: HTMLElement,
+  document: Document,
+  includeConditionallyHiddenControl: FormDetectorOptions["includeConditionallyHiddenControl"],
+): boolean {
+  if (!includeConditionallyHiddenControl?.(element)) {
+    return false;
+  }
+
+  const view = document.defaultView;
+  if (!view || element.hidden || element.getAttribute("aria-hidden")?.toLowerCase() === "true") {
+    return false;
+  }
+  const ownStyle = view.getComputedStyle(element);
+  if (
+    ownStyle.display !== "none" ||
+    ownStyle.visibility === "hidden" ||
+    ownStyle.visibility === "collapse" ||
+    ownStyle.contentVisibility === "hidden"
+  ) {
+    return false;
+  }
+
+  for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    if (
+      ancestor.hidden ||
+      ancestor.getAttribute("aria-hidden")?.toLowerCase() === "true"
+    ) {
+      return false;
+    }
+    const style = view.getComputedStyle(ancestor);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse" ||
+      style.contentVisibility === "hidden"
     ) {
       return false;
     }

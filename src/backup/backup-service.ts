@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { migrateProfileData, UnsupportedProfileVersionError } from "../profile/migrations.ts";
 import { profileSchema, type PersonalProfile } from "../profile/schema.ts";
+import type { ProfileCollection, StoredProfile } from "../storage/profile-store.ts";
 
 export const BACKUP_FORMAT_VERSION = 1;
 export const PBKDF2_ITERATIONS = 600_000;
@@ -77,6 +78,8 @@ export type BackupMetadata = z.infer<typeof backupHeaderSchema>;
 
 export interface DecryptedBackup {
   profile: PersonalProfile;
+  /** Present for multi-profile exports. `profile` remains the active profile for old callers. */
+  collection?: ProfileCollection;
   metadata: BackupMetadata;
   migratedFromVersion: number | null;
 }
@@ -96,7 +99,7 @@ export function getBackupFilename(createdAt: string | Date = new Date()): string
 }
 
 export async function createEncryptedBackup(
-  profile: PersonalProfile,
+  profile: PersonalProfile | ProfileCollection,
   password: string,
   appVersion: string,
   createdAt = new Date().toISOString(),
@@ -104,7 +107,10 @@ export async function createEncryptedBackup(
   ensureCryptoAvailable();
   validateExportPassword(password);
 
-  const validatedProfile = profileSchema.parse(profile);
+  const collection = isProfileCollection(profile) ? validateCollection(profile) : undefined;
+  const validatedProfile = collection
+    ? collection.profiles.find((entry) => entry.id === collection.activeProfileId)?.profile ?? createEmptyBackupProfile()
+    : profileSchema.parse(profile);
   if (!appVersion.trim()) {
     throw new BackupError("INVALID_BACKUP", "The application version is missing.");
   }
@@ -142,7 +148,7 @@ export async function createEncryptedBackup(
         tagLength: AUTH_TAG_LENGTH_BITS,
       },
       key,
-      textEncoder.encode(JSON.stringify(validatedProfile)),
+      textEncoder.encode(JSON.stringify(collection ?? validatedProfile)),
     );
   } catch {
     throw new BackupError("CRYPTO_UNAVAILABLE", "The encrypted backup could not be created.");
@@ -208,7 +214,9 @@ export async function decryptBackup(
     throw new BackupError("INVALID_PROFILE", "The decrypted backup does not contain valid profile data.");
   }
 
-  const rawSchemaVersion = getProfileSchemaVersion(rawProfile);
+  const rawSchemaVersion = isProfileCollection(rawProfile)
+    ? getProfileSchemaVersion((rawProfile as ProfileCollection).profiles.find((entry) => entry.id === (rawProfile as ProfileCollection).activeProfileId)?.profile)
+    : getProfileSchemaVersion(rawProfile);
   if (rawSchemaVersion !== metadata.schemaVersion) {
     throw new BackupError(
       "PROFILE_VERSION_MISMATCH",
@@ -217,8 +225,12 @@ export async function decryptBackup(
   }
 
   let profile: PersonalProfile;
+  let collection: ProfileCollection | undefined;
   try {
-    profile = migrateProfileData(rawProfile);
+    if (isProfileCollection(rawProfile)) {
+      collection = validateCollection(rawProfile);
+      profile = collection.profiles.find((entry) => entry.id === collection!.activeProfileId)?.profile ?? createEmptyBackupProfile();
+    } else profile = migrateProfileData(rawProfile);
   } catch (error) {
     if (error instanceof UnsupportedProfileVersionError) {
       throw new BackupError("UNSUPPORTED_PROFILE_VERSION", error.message);
@@ -231,10 +243,25 @@ export async function decryptBackup(
 
   return {
     profile,
+    collection,
     metadata,
     migratedFromVersion:
       rawSchemaVersion === profile.schemaVersion ? null : rawSchemaVersion,
   };
+}
+
+function createEmptyBackupProfile() { return profileSchema.parse({ schemaVersion: 1 }); }
+function isProfileCollection(value: unknown): value is ProfileCollection {
+  return typeof value === "object" && value !== null && "profiles" in value && "activeProfileId" in value;
+}
+function validateCollection(value: unknown): ProfileCollection {
+  const parsed = z.object({
+    profiles: z.array(z.object({ id: z.string().min(1), name: z.string().trim().min(1).max(100), profile: z.unknown() }).strict()),
+    activeProfileId: z.string().nullable(),
+  }).strict().parse(value);
+  const profiles: StoredProfile[] = parsed.profiles.map((entry) => ({ ...entry, profile: migrateProfileData(entry.profile) }));
+  const activeProfileId = profiles.some((entry) => entry.id === parsed.activeProfileId) ? parsed.activeProfileId : (profiles[0]?.id ?? null);
+  return { profiles, activeProfileId };
 }
 
 export async function restoreProfileSafely(

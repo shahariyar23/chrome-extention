@@ -1,6 +1,7 @@
 import { createFormDetector } from "../detection/form-detector";
 import { createFormFiller } from "../filling/form-filler";
 import type { FillFormResponse } from "../matching/types";
+import type { FormDetectionResult } from "../detection/types";
 import {
   isFillFormMessage,
   isUndoFillMessage,
@@ -9,7 +10,8 @@ import {
   type ScanFormUpdateMessage,
 } from "../shared/messages";
 import { createSiteMappingContext } from "../adapters/website-context";
-import { resolveWebsiteAdapter } from "../adapters/registry";
+import { resolveWebsiteAdapter, websiteAdapters } from "../adapters/registry";
+import { startProfileLearningCapture } from "../learning/content-learning";
 
 declare global {
   interface Window {
@@ -17,12 +19,36 @@ declare global {
   }
 }
 
+const SCAN_CACHE_MAX_AGE_MS = 25 * 60 * 1000;
+
 if (!window.__myJobAutofillContentScriptLoaded) {
   window.__myJobAutofillContentScriptLoaded = true;
 
-  const detector = createFormDetector(document);
+  const pageContext = createSiteMappingContext(window.location.href);
+  const conditionallyHiddenFieldNames =
+    pageContext === null
+      ? []
+      : websiteAdapters.find(
+          (adapter) =>
+            adapter.hostnames.includes(pageContext.hostname) &&
+            adapter.pathPatterns.some((pattern) => pattern.test(pageContext.pathname)),
+        )?.conditionallyHiddenFieldNames ?? [];
+  const detector = createFormDetector(document, {
+    includeConditionallyHiddenControl(element) {
+      return (
+        element.tagName.toLowerCase() === "input" &&
+        element.closest("form")?.id === "applicationForm" &&
+        element.classList.contains("gpaVal") &&
+        conditionallyHiddenFieldNames.includes(element.getAttribute("name") ?? element.id)
+      );
+    },
+  });
   const filler = createFormFiller(document, detector);
   let stopObserving: (() => void) | undefined;
+  let stopLearningCapture: (() => void) | undefined;
+  let latestScanResult: FormDetectionResult | null = null;
+  let latestScanUrl = "";
+  let latestScanAt = 0;
 
   chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
     if (isFillFormMessage(message)) {
@@ -73,9 +99,35 @@ if (!window.__myJobAutofillContentScriptLoaded) {
       return;
     }
 
+    if (
+      !message.force &&
+      latestScanResult &&
+      latestScanUrl === window.location.href &&
+      Date.now() - latestScanAt < SCAN_CACHE_MAX_AGE_MS
+    ) {
+      sendResponse({
+        result: latestScanResult,
+        undoAvailable: filler.hasUndo(latestScanResult.scanId),
+      });
+      return;
+    }
+
     stopObserving?.();
     const result = detector.scan();
+    latestScanResult = result;
+    latestScanUrl = window.location.href;
+    latestScanAt = Date.now();
+    stopLearningCapture?.();
+    const learningCapture = startProfileLearningCapture({
+      document,
+      detector,
+      initialResult: result,
+    });
+    stopLearningCapture = learningCapture.dispose;
     stopObserving = detector.observe((updatedResult) => {
+      latestScanResult = updatedResult;
+      latestScanAt = Date.now();
+      learningCapture.updateFields(updatedResult);
       const update: ScanFormUpdateMessage = {
         type: "SCAN_FORM_UPDATE",
         result: updatedResult,
@@ -85,7 +137,7 @@ if (!window.__myJobAutofillContentScriptLoaded) {
         stopObserving?.();
         stopObserving = undefined;
       });
-    });
+    }, { maxDurationMs: 30 * 60 * 1000, debounceMs: 500 });
     sendResponse({ result, undoAvailable: filler.hasUndo(result.scanId) });
   });
 }
@@ -95,7 +147,8 @@ function isScanFormMessage(message: unknown): message is ScanFormMessage {
     typeof message === "object" &&
     message !== null &&
     "type" in message &&
-    message.type === "SCAN_FORM"
+    message.type === "SCAN_FORM" &&
+    (!("force" in message) || typeof message.force === "boolean")
   );
 }
 

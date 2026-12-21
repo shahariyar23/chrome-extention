@@ -7,6 +7,7 @@ import {
 } from "./field-signatures.ts";
 import {
   DEFAULT_MATCHING_PREFERENCES,
+  type ApprovedFieldMapping,
   type FillInstruction,
   type FormFieldGroup,
   type MatchCandidate,
@@ -37,7 +38,7 @@ export function matchProfileToFields(
   rules: MatchingRuleOverrides = {},
 ): MatchProposal[] {
   const candidates = [
-    ...getProfileValueCandidates(profile),
+    ...getProfileValueCandidates(profile, { includeEmptyValues: rules.includeEmptyValues }),
     ...(rules.extraCandidates ?? []),
   ].filter(
     (candidate) =>
@@ -59,6 +60,7 @@ export function buildFillInstructions(
   for (const proposal of proposals) {
     let profileKey: string | undefined;
     let optionValue: string | undefined;
+    let optionLabel: string | undefined;
     let optionFieldKey: string | undefined;
 
     if (proposal.status === "high") {
@@ -104,6 +106,7 @@ export function buildFillInstructions(
       optionFieldKey = selectedOption.fieldKey;
     } else if (candidate.optionMatchStatus === "matched") {
       optionValue = candidate.optionValue;
+      optionLabel = candidate.optionLabel;
       optionFieldKey = candidate.optionFieldKey;
     }
 
@@ -115,6 +118,7 @@ export function buildFillInstructions(
       valueKind: candidate.valueKind,
       confidence: candidate.confidence,
       ...(optionValue !== undefined ? { optionValue } : {}),
+      ...(optionLabel !== undefined ? { optionLabel } : {}),
       ...(optionFieldKey ? { optionFieldKey } : {}),
       ...(proposal.dependentOptionTimeoutMs !== undefined
         ? { dependentOptionTimeoutMs: proposal.dependentOptionTimeoutMs }
@@ -125,7 +129,72 @@ export function buildFillInstructions(
     });
   }
 
+  const dependentFieldKeysByParent = new Map<string, string[]>();
+  for (const instruction of instructions) {
+    if (!instruction.dependentOnFieldKey) {
+      continue;
+    }
+    const dependentFieldKeys =
+      dependentFieldKeysByParent.get(instruction.dependentOnFieldKey) ?? [];
+    dependentFieldKeys.push(...instruction.fieldKeys);
+    dependentFieldKeysByParent.set(instruction.dependentOnFieldKey, dependentFieldKeys);
+  }
+  for (const instruction of instructions) {
+    const dependentFieldKeys = instruction.fieldKeys.flatMap(
+      (key) => dependentFieldKeysByParent.get(key) ?? [],
+    );
+    if (dependentFieldKeys.length > 0) {
+      instruction.dependentFieldKeys = [...new Set(dependentFieldKeys)];
+    }
+  }
+
   return instructions;
+}
+
+export function buildApprovedFieldMappings(
+  proposals: MatchProposal[],
+  reviewChoices: Record<string, ReviewChoice>,
+): ApprovedFieldMapping[] {
+  const instructions = new Map(
+    buildFillInstructions(proposals, reviewChoices).map((instruction) => [
+      instruction.proposalId,
+      instruction,
+    ]),
+  );
+
+  return proposals.flatMap((proposal) => {
+    if (proposal.status !== "review" && proposal.status !== "unknown") {
+      return [];
+    }
+
+    const instruction = instructions.get(proposal.id);
+    if (!instruction) {
+      return [];
+    }
+
+    const selectedOption =
+      instruction.optionValue === undefined
+        ? undefined
+        : proposal.matchingOptions.find(
+            (option) =>
+              option.value === instruction.optionValue &&
+              (option.fieldKey ?? "") === (instruction.optionFieldKey ?? ""),
+          );
+    return [
+      {
+        fieldSignature: proposal.fieldSignature,
+        profileKey: instruction.profileKey,
+        ...(selectedOption
+          ? {
+              optionSignature: createOptionSignature(
+                selectedOption.label,
+                selectedOption.value,
+              ),
+            }
+          : {}),
+      },
+    ];
+  });
 }
 
 function groupFormFields(fields: FormFieldDescriptor[]): FormFieldGroup[] {
@@ -219,9 +288,19 @@ function matchFieldGroup(
     };
   }
 
-  const approvedMapping = rules.approvedMappings?.find(
-    (mapping) => mapping.fieldSignature === group.fieldSignature,
+  const allScored = candidates
+    .map((candidate) => scoreCandidate(group, candidate, rules))
+    .filter((result): result is ScoredCandidate => result !== null)
+    .sort((left, right) => right.confidence - left.confidence);
+  const adapterSpecific = allScored.filter((candidate) =>
+    candidate.reason.startsWith("Website adapter field alias match."),
   );
+  const approvedMapping =
+    adapterSpecific.length === 0
+      ? rules.approvedMappings?.find(
+          (mapping) => mapping.fieldSignature === group.fieldSignature,
+        )
+      : undefined;
   if (approvedMapping) {
     const mappedCandidate = candidates.find(
       (candidate) => candidate.profileKey === approvedMapping.profileKey,
@@ -325,13 +404,6 @@ function matchFieldGroup(
     }
   }
 
-  const allScored = candidates
-    .map((candidate) => scoreCandidate(group, candidate, rules))
-    .filter((result): result is ScoredCandidate => result !== null)
-    .sort((left, right) => right.confidence - left.confidence);
-  const adapterSpecific = allScored.filter((candidate) =>
-    candidate.reason.startsWith("Website adapter field alias match."),
-  );
   const scored = adapterSpecific.length > 0 ? adapterSpecific : allScored;
 
   const top = scored[0];
@@ -428,36 +500,30 @@ function scoreCandidate(
   }
 
   const fields = group.fields;
-  const exactSources = fields.flatMap((field) =>
-    [
-      field.name,
-      field.id,
-      field.associatedLabel,
-      field.ariaLabel,
-      field.placeholder,
-    ]
-      .map(normalizeMatchingText)
-      .filter(Boolean),
-  );
+  const exactSources = getExactFieldSources(fields);
   const aliases = candidate.aliases.map(normalizeMatchingText).filter(Boolean);
   const genericAliases = candidate.genericAliases.map(normalizeMatchingText).filter(Boolean);
   const context = normalizeMatchingText(group.contextText);
   const fullContext = normalizeMatchingText(`${group.matchingText} ${group.contextText}`);
+  const repeatedRecordIndexMismatch = (rules.fieldAliases ?? []).some(
+    (rule) =>
+      rule.repeatedRecordIndex &&
+      fieldAliasRuleApplies(rule, group, candidate, fullContext, false) &&
+      fieldAliasRuleMatchesField(rule, group, exactSources) &&
+      (group.repeatedSectionIndex === undefined ||
+        candidate.recordIndex !== group.repeatedSectionIndex - 1),
+  );
+  if (repeatedRecordIndexMismatch) {
+    return null;
+  }
   const contextHit = candidate.contextTerms.some((term) =>
     containsPhrase(context, normalizeMatchingText(term)),
   );
   const adapterAliasRules = (rules.fieldAliases ?? []).filter((rule) =>
     fieldAliasRuleApplies(rule, group, candidate, fullContext),
   );
-  const adapterExactMatch = adapterAliasRules.some(
-    (rule) =>
-      (rule.aliases ?? [])
-        .map(normalizeMatchingText)
-        .some((alias) => exactSources.includes(alias)) ||
-      (rule.fieldNamePattern !== undefined &&
-        fields.some((field) =>
-          rule.fieldNamePattern!.test(field.name) || rule.fieldNamePattern!.test(field.id),
-        )),
+  const adapterExactMatch = adapterAliasRules.some((rule) =>
+    fieldAliasRuleMatchesField(rule, group, exactSources),
   );
   const sectionPenalty = getScopePenalty(candidate.scope, context);
   const typeBonus = candidate.valueKind === "text" ? 0 : 0.03;
@@ -535,11 +601,26 @@ function toMatchCandidate(
   rules: MatchingRuleOverrides,
 ): MatchCandidate {
   const optionMatches = findOptionMatches(group, scored.candidate, rules);
+  const fullContext = normalizeMatchingText(`${group.matchingText} ${group.contextText}`);
+  const exactSources = getExactFieldSources(group.fields);
+  const exactAdapterAlias = (rules.fieldAliases ?? []).some(
+    (rule) =>
+      fieldAliasRuleApplies(rule, group, scored.candidate, fullContext) &&
+      fieldAliasRuleMatchesField(rule, group, exactSources),
+  );
+  const canResolveDependentOptionLater =
+    group.fieldType === "select-one" &&
+    group.dependentOnFieldKey !== undefined &&
+    group.fields.some((field) => field.dependentDropdown) &&
+    exactAdapterAlias &&
+    optionMatches.length === 0;
   const optionMatchStatus =
     group.fieldType === "select-multiple"
       ? "unavailable"
       : group.fieldType === "select-one" || group.fieldType === "radio-group"
-        ? optionMatches.length === 1
+        ? canResolveDependentOptionLater
+          ? "matched"
+          : optionMatches.length === 1
           ? "matched"
           : optionMatches.length > 1
             ? "ambiguous"
@@ -555,6 +636,7 @@ function toMatchCandidate(
     reason: scored.reason,
     optionMatchStatus,
     ...(singleMatch ? { optionValue: singleMatch.value } : {}),
+    ...(canResolveDependentOptionLater ? { optionLabel: scored.candidate.value } : {}),
     ...(singleMatch?.fieldKey ? { optionFieldKey: singleMatch.fieldKey } : {}),
     matchingOptions: optionMatches,
     valueKind: scored.candidate.valueKind,
@@ -592,7 +674,7 @@ function findOptionMatches(
     }
   }
   const matchingOptions = group.options.filter((option) => {
-    if (!option.value.trim() && !option.label.trim()) {
+    if (!option.value.trim() || !option.label.trim()) {
       return false;
     }
     return [option.label, option.value]
@@ -614,6 +696,7 @@ function fieldAliasRuleApplies(
   group: FormFieldGroup,
   candidate: ProfileValueCandidate,
   fullContext: string,
+  requireRepeatedRecordIndex = true,
 ): boolean {
   if (!profileFieldMatches(rule.profileField, candidate.profileKey)) {
     return false;
@@ -640,6 +723,7 @@ function fieldAliasRuleApplies(
     return false;
   }
   if (
+    requireRepeatedRecordIndex &&
     rule.repeatedRecordIndex &&
     (group.repeatedSectionIndex === undefined ||
       candidate.recordIndex !== group.repeatedSectionIndex - 1)
@@ -647,6 +731,35 @@ function fieldAliasRuleApplies(
     return false;
   }
   return true;
+}
+
+function fieldAliasRuleMatchesField(
+  rule: NonNullable<MatchingRuleOverrides["fieldAliases"]>[number],
+  group: FormFieldGroup,
+  exactSources: string[],
+): boolean {
+  return (
+    (rule.aliases ?? [])
+      .map(normalizeMatchingText)
+      .some((alias) => exactSources.includes(alias)) ||
+    (rule.fieldNamePattern !== undefined &&
+      group.fields.some((field) =>
+        rule.fieldNamePattern!.test(field.name) || rule.fieldNamePattern!.test(field.id),
+      ))
+  );
+}
+
+function getExactFieldSources(fields: FormFieldDescriptor[]): string[] {
+  return fields
+    .flatMap((field) => [
+      field.name,
+      field.id,
+      field.associatedLabel,
+      field.ariaLabel,
+      field.placeholder,
+    ])
+    .map(normalizeMatchingText)
+    .filter(Boolean);
 }
 
 function profileFieldMatches(pattern: string, profileKey: string): boolean {

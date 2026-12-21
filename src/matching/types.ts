@@ -22,6 +22,7 @@ export interface MatchCandidate {
   reason: string;
   optionMatchStatus: OptionMatchStatus;
   optionValue?: string;
+  optionLabel?: string;
   optionFieldKey?: string;
   matchingOptions: Array<SelectOptionDescriptor & { fieldKey?: string }>;
   valueKind: ProfileValueKind;
@@ -65,6 +66,7 @@ export interface MatchingRuleOverrides {
   optionAliases?: readonly ProfileOptionAliasRule[];
   approvedMappings?: readonly ApprovedFieldMapping[];
   approvedMappingsRequireReview?: boolean;
+  includeEmptyValues?: boolean;
   reviewProfileFields?: readonly string[];
   extraCandidates?: readonly ProfileValueCandidateData[];
   excludeProfileFields?: readonly string[];
@@ -94,9 +96,11 @@ export interface FillInstruction {
   valueKind: ProfileValueKind;
   confidence: number;
   optionValue?: string;
+  optionLabel?: string;
   optionFieldKey?: string;
   dependentOnFieldKey?: string;
   dependentOptionTimeoutMs?: number;
+  dependentFieldKeys?: string[];
 }
 
 export interface ReviewChoice {
