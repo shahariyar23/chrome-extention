@@ -434,11 +434,42 @@ const QUALIFICATION_FIELDS: FieldDefinition[] = [
   },
 ];
 
-export function getProfileValueCandidates(profile: PersonalProfile): ProfileValueCandidate[] {
+export function getProfileValueCandidates(
+  profile: PersonalProfile,
+  options: { includeEmptyValues?: boolean } = {},
+): ProfileValueCandidate[] {
   const candidates: ProfileValueCandidate[] = [];
 
-  addCandidates(candidates, "personal", profile.personal, PERSONAL_FIELDS, ["personal"]);
-  addCandidates(candidates, "contact", profile.contact, CONTACT_FIELDS, ["contact"]);
+  addCandidates(candidates, "personal", profile.personal, PERSONAL_FIELDS, ["personal"], options);
+  candidates.push(
+    ...[
+      {
+        profileKey: "personal.hasNidNumber",
+        profileLabel: "National ID number is available",
+        value: String(profile.personal.nidNumber.trim().length > 0),
+      },
+      {
+        profileKey: "personal.hasBirthRegistrationNumber",
+        profileLabel: "Birth registration number is available",
+        value: String(profile.personal.birthRegistrationNumber.trim().length > 0),
+      },
+      {
+        profileKey: "personal.hasPassportNumber",
+        profileLabel: "Passport number is available",
+        value: String(profile.personal.passportNumber.trim().length > 0),
+      },
+    ].map(({ profileKey, profileLabel, value }) => ({
+      profileKey,
+      profileLabel,
+      value,
+      valueKind: "boolean" as const,
+      aliases: [],
+      genericAliases: [],
+      contextTerms: [],
+      scope: "personal",
+    })),
+  );
+  addCandidates(candidates, "contact", profile.contact, CONTACT_FIELDS, ["contact"], options);
 
   for (const addressKind of ["present", "permanent"] as const) {
     const sourceAddress =
@@ -455,20 +486,19 @@ export function getProfileValueCandidates(profile: PersonalProfile): ProfileValu
       sourceAddress,
       ADDRESS_FIELDS,
       addressContext,
+      options,
     );
   }
-  if (profile.addresses.permanentSameAsPresent) {
-    candidates.push({
-      profileKey: "addresses.permanentSameAsPresent",
-      profileLabel: "Permanent address is the same as present address",
-      value: "true",
-      valueKind: "boolean",
-      aliases: [],
-      genericAliases: [],
-      contextTerms: ["address", "permanent"],
-      scope: "addresses",
-    });
-  }
+  candidates.push({
+    profileKey: "addresses.permanentSameAsPresent",
+    profileLabel: "Permanent address is the same as present address",
+    value: String(profile.addresses.permanentSameAsPresent),
+    valueKind: "boolean",
+    aliases: [],
+    genericAliases: [],
+    contextTerms: ["address", "permanent"],
+    scope: "addresses",
+  });
 
   profile.education.forEach((record, index) => {
     addRecordCandidates(
@@ -478,6 +508,7 @@ export function getProfileValueCandidates(profile: PersonalProfile): ProfileValu
       EDUCATION_FIELDS,
       getEducationContextTerms(record),
       index,
+      options,
     );
   });
   profile.employment.forEach((record, index) => {
@@ -488,6 +519,7 @@ export function getProfileValueCandidates(profile: PersonalProfile): ProfileValu
       EMPLOYMENT_FIELDS,
       ["employment", "experience", "work", "চাকরি", "অভিজ্ঞতা"],
       index,
+      options,
     );
   });
   if (profile.employment.some(hasMeaningfulRecordValue)) {
@@ -528,6 +560,7 @@ export function getProfileValueCandidates(profile: PersonalProfile): ProfileValu
       QUALIFICATION_FIELDS,
       ["qualification", "certificate", "other", "অন্যান্য"],
       index,
+      options,
     );
   });
 
@@ -536,11 +569,12 @@ export function getProfileValueCandidates(profile: PersonalProfile): ProfileValu
 
 function getEducationContextTerms(record: EducationRecord): string[] {
   const source = `${record.educationLevel} ${record.examination}`.toLocaleLowerCase();
+  const compactSource = source.replace(/[^a-z0-9]/gu, "");
   const terms = ["education", "academic", "শিক্ষা", record.educationLevel, record.examination];
-  if (/ssc|secondary school|এসএসসি|মাধ্যমিক/u.test(source)) {
+  if (/ssc/u.test(compactSource) || /secondary school|এসএসসি|মাধ্যমিক/u.test(source)) {
     terms.push("ssc", "secondary");
   }
-  if (/hsc|higher secondary|intermediate|এইচএসসি/u.test(source)) {
+  if (/hsc/u.test(compactSource) || /higher secondary|intermediate|এইচএসসি/u.test(source)) {
     terms.push("hsc", "higher secondary");
   }
   if (/graduation|graduate|bachelor|honou?rs|degree|স্নাতক/u.test(source)) {
@@ -573,18 +607,19 @@ function addCandidates(
   record: object,
   definitions: FieldDefinition[],
   contextTerms: string[],
+  options: { includeEmptyValues?: boolean } = {},
 ): void {
   const values = record as Record<string, unknown>;
   for (const definition of definitions) {
     const value = toProfileValue(values[definition.property]);
-    if (value === undefined) {
+    if (value === undefined && !options.includeEmptyValues) {
       continue;
     }
 
     output.push({
       profileKey: `${prefix}.${definition.property}`,
       profileLabel: definition.label,
-      value,
+      value: value ?? "",
       valueKind: definition.valueKind ?? "text",
       aliases: [
         definition.property,
@@ -609,10 +644,11 @@ function addRecordCandidates<T extends EducationRecord | EmploymentRecord | Qual
   definitions: FieldDefinition[],
   contextTerms: string[],
   recordIndex: number,
+  options: { includeEmptyValues?: boolean } = {},
 ): void {
   const prefix = `${collection}.${record.id}`;
   const start = output.length;
-  addCandidates(output, prefix, record, definitions, contextTerms);
+  addCandidates(output, prefix, record, definitions, contextTerms, options);
   for (let index = start; index < output.length; index += 1) {
     const candidate = output[index];
     if (candidate) {

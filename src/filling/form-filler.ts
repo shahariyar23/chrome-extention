@@ -49,7 +49,11 @@ export function createFormFiller(
     const capturedElements = new Set<FillableElement>();
     for (const field of currentScan.fields) {
       const element = detector.getElement(field.key);
-      if (!element || !isFillableElement(element) || !isCurrentlySafe(element)) {
+      if (
+        !element ||
+        !isFillableElement(element) ||
+        (!isCurrentlySafe(element) && !isSafeForSnapshot(element))
+      ) {
         continue;
       }
       nextUndoSnapshot.controls.push(snapshotControl(element));
@@ -76,10 +80,43 @@ export function createFormFiller(
           fields.some((field) => field.matchStatus === "unsupported" || isProtectedField(field)) ||
           (instruction.dependentOnFieldKey !== undefined &&
             !descriptors.has(instruction.dependentOnFieldKey)) ||
-          elements.some((element) => !isFillableElement(element) || !isCurrentlySafe(element))
+          elements.some((element, index) => {
+            const field = fields[index];
+            return (
+              !isFillableElement(element) ||
+              (!isCurrentlySafe(element) &&
+                !canWaitForDependentSelect(
+                  element,
+                  field,
+                  instruction,
+                  instructions,
+                  completedFieldKeys,
+                ))
+            );
+          })
         ) {
           skippedFieldCount += 1;
           errors.push("A field was no longer available or eligible and was skipped.");
+          continue;
+        }
+
+        const controls = elements as FillableElement[];
+        if (wouldOverwriteExistingValue(fields, controls, instruction)) {
+          skippedFieldCount += 1;
+          errors.push("A field already has a different value and was left unchanged.");
+          continue;
+        }
+
+        const dependentFieldsHaveValues = hasDependentFieldValue(instruction, detector);
+        if (
+          dependentFieldsHaveValues &&
+          instruction.dependentFieldKeys?.length &&
+          controls[0] instanceof getWindow(document).HTMLSelectElement &&
+          instruction.optionValue !== undefined &&
+          controls[0].value !== instruction.optionValue
+        ) {
+          skippedFieldCount += 1;
+          errors.push("A parent field was left unchanged to preserve a dependent field value.");
           continue;
         }
 
@@ -97,7 +134,6 @@ export function createFormFiller(
           }
         }
 
-        const controls = elements as FillableElement[];
         for (const control of controls) {
           if (!capturedElements.has(control)) {
             const snapshot = snapshotControl(control);
@@ -113,7 +149,18 @@ export function createFormFiller(
           controls,
           instruction,
           dependentOptionTimeoutMs,
+          preserveDependentValues: dependentFieldsHaveValues,
         });
+        if (applied === "existing-value") {
+          discardSnapshots(
+            controls,
+            nextUndoSnapshot.controls,
+            capturedElements,
+          );
+          skippedFieldCount += 1;
+          errors.push("A field already has a different value and was left unchanged.");
+          continue;
+        }
         if (!applied) {
           discardUnchangedSnapshots(
             capturedForInstruction,
@@ -221,13 +268,15 @@ async function applyInstruction({
   controls,
   instruction,
   dependentOptionTimeoutMs,
+  preserveDependentValues,
 }: {
   document: Document;
   fields: FormFieldDescriptor[];
   controls: FillableElement[];
   instruction: FillInstruction;
   dependentOptionTimeoutMs: number;
-}): Promise<boolean> {
+  preserveDependentValues: boolean;
+}): Promise<boolean | "existing-value"> {
   const firstField = fields[0];
   if (!firstField) {
     return false;
@@ -291,34 +340,43 @@ async function applyInstruction({
   }
 
   if (control instanceof getWindow(document).HTMLSelectElement) {
-    if (!instruction.optionValue) {
-      return false;
-    }
     if (
-      (firstField.dependentDropdown || instruction.dependentOnFieldKey !== undefined) &&
-      !(await waitForSelectOption(
-        control,
-        instruction.optionValue,
-        instruction.dependentOptionTimeoutMs ?? dependentOptionTimeoutMs,
-        document,
-      ))
+      (instruction.optionValue === undefined || instruction.optionValue.trim() === "") &&
+      !instruction.optionLabel?.trim()
     ) {
       return false;
     }
-    const option = Array.from(control.options).find(
-      (candidate) =>
-        candidate.value === instruction.optionValue &&
-        !candidate.disabled &&
-        !candidate.parentElement?.matches("optgroup:disabled"),
-    );
+    const isDependent =
+      firstField.dependentDropdown || instruction.dependentOnFieldKey !== undefined;
+    const option = isDependent
+      ? await waitForSelectOption(
+          control,
+          instruction.optionValue,
+          instruction.optionLabel,
+          instruction.dependentOptionTimeoutMs ?? dependentOptionTimeoutMs,
+          document,
+        )
+      : findEnabledOption(control, instruction.optionValue, undefined);
     if (!option) {
       return false;
     }
-    if (control.value === instruction.optionValue) {
+    if (!isCurrentlySafe(control)) {
+      return false;
+    }
+    if (wouldOverwriteExistingValue(fields, controls, instruction)) {
+      return "existing-value";
+    }
+    if (control.value === option.value) {
+      if (
+        instruction.dependentFieldKeys?.length &&
+        !preserveDependentValues
+      ) {
+        dispatchInputEvents(control, document);
+      }
       return true;
     }
-    setNativeValue(control, instruction.optionValue, document);
-    return control.value === instruction.optionValue;
+    setNativeValue(control, option.value, document);
+    return control.value === option.value;
   }
 
   if (control instanceof getWindow(document).HTMLInputElement) {
@@ -352,30 +410,33 @@ async function applyInstruction({
 
 async function waitForSelectOption(
   select: HTMLSelectElement,
-  value: string,
+  value: string | undefined,
+  label: string | undefined,
   timeoutMs: number,
   document: Document,
-): Promise<boolean> {
-  if (hasEnabledOption(select, value)) {
-    return true;
+): Promise<HTMLOptionElement | null> {
+  const existingOption = findEnabledOption(select, value, label);
+  if (existingOption) {
+    return existingOption;
   }
   const MutationObserverConstructor = document.defaultView?.MutationObserver;
   const view = document.defaultView;
   if (!MutationObserverConstructor || !view || timeoutMs <= 0) {
-    return false;
+    return null;
   }
   const safeView = view;
 
   return new Promise((resolve) => {
     let settled = false;
     const observer = new MutationObserverConstructor(() => {
-      if (hasEnabledOption(select, value)) {
-        settle(true);
+      const option = findEnabledOption(select, value, label);
+      if (option) {
+        settle(option);
       }
     });
-    const timeout = safeView.setTimeout(() => settle(false), timeoutMs);
+    const timeout = safeView.setTimeout(() => settle(null), timeoutMs);
 
-    function settle(result: boolean) {
+    function settle(result: HTMLOptionElement | null) {
       if (settled) {
         return;
       }
@@ -394,13 +455,28 @@ async function waitForSelectOption(
   });
 }
 
-function hasEnabledOption(select: HTMLSelectElement, value: string): boolean {
-  return Array.from(select.options).some(
+function findEnabledOption(
+  select: HTMLSelectElement,
+  value: string | undefined,
+  label: string | undefined,
+): HTMLOptionElement | undefined {
+  if (select.disabled) {
+    return undefined;
+  }
+  const normalizedLabel = label === undefined ? undefined : normalizeOptionText(label);
+  return Array.from(select.options).find(
     (option) =>
-      option.value === value &&
       !option.disabled &&
-      !option.parentElement?.matches("optgroup:disabled"),
+      !option.parentElement?.matches("optgroup:disabled") &&
+      (value !== undefined
+        ? option.value === value
+        : normalizedLabel !== undefined &&
+          normalizeOptionText(option.label || option.textContent || "") === normalizedLabel),
   );
+}
+
+function normalizeOptionText(value: string): string {
+  return value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLocaleLowerCase();
 }
 
 function isValidDateValue(value: string): boolean {
@@ -517,6 +593,20 @@ function discardUnchangedSnapshots(
   }
 }
 
+function discardSnapshots(
+  elements: FillableElement[],
+  snapshots: ControlSnapshot[],
+  capturedElements: Set<FillableElement>,
+): void {
+  for (const element of elements) {
+    const index = snapshots.findIndex((candidate) => candidate.element === element);
+    if (index >= 0) {
+      snapshots.splice(index, 1);
+    }
+    capturedElements.delete(element);
+  }
+}
+
 function isFillableElement(element: HTMLElement): element is FillableElement {
   const view = element.ownerDocument.defaultView;
   return Boolean(
@@ -532,6 +622,124 @@ function isCurrentlySafe(element: FillableElement): boolean {
     !element.disabled &&
     !("readOnly" in element && element.readOnly) &&
     isVisibleAndUnprotected(element)
+  );
+}
+
+function isSafeForSnapshot(element: FillableElement): boolean {
+  return (
+    !("readOnly" in element && element.readOnly) &&
+    isVisibleAndUnprotected(element)
+  );
+}
+
+function canWaitForDependentSelect(
+  element: HTMLElement,
+  field: FormFieldDescriptor | undefined,
+  instruction: FillInstruction,
+  instructions: FillInstruction[],
+  completedFieldKeys: ReadonlySet<string>,
+): boolean {
+  if (
+    !field ||
+    !(element instanceof element.ownerDocument.defaultView!.HTMLSelectElement) ||
+    !element.disabled ||
+    !isVisibleAndUnprotected(element) ||
+    instruction.dependentOnFieldKey === undefined
+  ) {
+    return false;
+  }
+  const parentInstruction = instructions.find((candidate) =>
+    candidate.fieldKeys.includes(instruction.dependentOnFieldKey ?? ""),
+  );
+  return parentInstruction !== undefined && completedFieldKeys.has(instruction.dependentOnFieldKey);
+}
+
+function hasDependentFieldValue(
+  instruction: FillInstruction,
+  detector: FormDetector,
+): boolean {
+  return (instruction.dependentFieldKeys ?? []).some((key) => {
+    const element = detector.getElement(key);
+    const view = element?.ownerDocument.defaultView;
+    return (
+      element !== undefined &&
+      view !== null &&
+      view !== undefined &&
+      element instanceof view.HTMLSelectElement &&
+      element.value.trim() !== ""
+    );
+  });
+}
+
+function wouldOverwriteExistingValue(
+  fields: FormFieldDescriptor[],
+  controls: FillableElement[],
+  instruction: FillInstruction,
+): boolean {
+  const firstField = fields[0];
+  const view = controls[0]?.ownerDocument.defaultView;
+  if (!firstField || !view) {
+    return false;
+  }
+
+  if (firstField.inputType === "radio") {
+    const checkedIndex = controls.findIndex(
+      (control) =>
+        control instanceof view.HTMLInputElement &&
+        control.type === "radio" &&
+        control.checked,
+    );
+    if (checkedIndex < 0) {
+      return false;
+    }
+    return checkedIndex !== instruction.fieldKeys.indexOf(instruction.optionFieldKey ?? "");
+  }
+
+  const control = controls[0];
+  if (!control) {
+    return false;
+  }
+  if (control instanceof view.HTMLInputElement && control.type === "checkbox") {
+    return control.checked && instruction.value !== "true";
+  }
+  if (control instanceof view.HTMLSelectElement) {
+    if (control.value.trim() === "" || control.value === instruction.optionValue) {
+      return false;
+    }
+    return !canReplaceDefaultDocumentAvailability(control, instruction);
+  }
+  if (
+    (control instanceof view.HTMLInputElement ||
+      control instanceof view.HTMLTextAreaElement) &&
+    control.value.trim() !== ""
+  ) {
+    return control.value !== instruction.value;
+  }
+  return false;
+}
+
+function canReplaceDefaultDocumentAvailability(
+  select: HTMLSelectElement,
+  instruction: FillInstruction,
+): boolean {
+  if (
+    instruction.value !== "false" ||
+    ![
+      "personal.hasNidNumber",
+      "personal.hasBirthRegistrationNumber",
+      "personal.hasPassportNumber",
+    ].includes(instruction.profileKey)
+  ) {
+    return false;
+  }
+  const selectedOption = select.selectedOptions[0];
+  if (!selectedOption?.defaultSelected) {
+    return false;
+  }
+  return ["yes", "y", "true", "1"].some(
+    (affirmative) =>
+      normalizeOptionText(selectedOption.value) === affirmative ||
+      normalizeOptionText(selectedOption.label) === affirmative,
   );
 }
 

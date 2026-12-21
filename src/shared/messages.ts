@@ -1,5 +1,10 @@
 import type { FormDetectionResult } from "../detection/types";
 import type { SiteMappingContext } from "../adapters/website-context";
+import type { FormFieldDescriptor } from "../detection/types";
+import type {
+  LearningPreview,
+  LearningSaveResult,
+} from "../learning/profile-learning";
 import type {
   FillActiveTabMessage,
   FillActiveTabResponse,
@@ -12,10 +17,12 @@ import type {
 
 export interface ScanActiveTabMessage {
   type: "SCAN_ACTIVE_TAB";
+  force?: boolean;
 }
 
 export interface ScanFormMessage {
   type: "SCAN_FORM";
+  force?: boolean;
 }
 
 export interface ScanFormResponse {
@@ -56,6 +63,34 @@ export interface ScanFormUpdateMessage {
   undoAvailable: boolean;
 }
 
+export interface ProfileLearningPreviewMessage {
+  type: "PROFILE_LEARNING_PREVIEW";
+  formFields: FormFieldDescriptor[];
+  fields: Array<{
+    id: string;
+    fields: FormFieldDescriptor[];
+    value?: string;
+  }>;
+  includeSensitiveIds: string[];
+}
+
+export interface ProfileLearningSaveMessage {
+  type: "SAVE_LEARNED_PROFILE_VALUES";
+  formFields: FormFieldDescriptor[];
+  fields: Array<{
+    id: string;
+    fields: FormFieldDescriptor[];
+    value?: string;
+  }>;
+  includeSensitiveIds: string[];
+  replaceConflictIds: string[];
+}
+
+export type ProfileLearningResponse =
+  | { success: true; preview: LearningPreview }
+  | { success: true; result: LearningSaveResult }
+  | { success: false; error: string };
+
 export function isFormDetectionResult(value: unknown): value is FormDetectionResult {
   if (!isRecord(value)) {
     return false;
@@ -90,6 +125,55 @@ export function isScanFormUpdateMessage(value: unknown): value is ScanFormUpdate
   );
 }
 
+export function isProfileLearningPreviewMessage(
+  value: unknown,
+): value is ProfileLearningPreviewMessage {
+  return (
+    isRecord(value) &&
+    value.type === "PROFILE_LEARNING_PREVIEW" &&
+    isLearningFormFields(value.formFields) &&
+    isLearningInputs(value.fields) &&
+    isIdList(value.includeSensitiveIds)
+  );
+}
+
+export function isProfileLearningSaveMessage(
+  value: unknown,
+): value is ProfileLearningSaveMessage {
+  return (
+    isRecord(value) &&
+    value.type === "SAVE_LEARNED_PROFILE_VALUES" &&
+    isLearningFormFields(value.formFields) &&
+    isLearningInputs(value.fields) &&
+    isIdList(value.includeSensitiveIds) &&
+    isIdList(value.replaceConflictIds)
+  );
+}
+
+export function isProfileLearningResponse(value: unknown): value is ProfileLearningResponse {
+  if (!isRecord(value) || typeof value.success !== "boolean") {
+    return false;
+  }
+  if (!value.success) {
+    return typeof value.error === "string";
+  }
+  if (isRecord(value.preview)) {
+    return (
+      Array.isArray(value.preview.items) &&
+      isNonNegativeInteger(value.preview.ignoredFieldCount) &&
+      isNonNegativeInteger(value.preview.newRecordCount) &&
+      isNonNegativeInteger(value.preview.updateCount) &&
+      isNonNegativeInteger(value.preview.conflictCount)
+    );
+  }
+  return (
+    isRecord(value.result) &&
+    isNonNegativeInteger(value.result.savedFieldCount) &&
+    isNonNegativeInteger(value.result.addedRecordCount) &&
+    isNonNegativeInteger(value.result.skippedFieldCount)
+  );
+}
+
 export function isScanActiveTabResponse(value: unknown): value is ScanActiveTabResponse {
   if (!isRecord(value) || typeof value.success !== "boolean") {
     return false;
@@ -100,6 +184,14 @@ export function isScanActiveTabResponse(value: unknown): value is ScanActiveTabR
         typeof value.undoAvailable === "boolean" &&
         isSiteMappingContext(value.siteContext)
     : typeof value.error === "string";
+}
+
+export function isScanActiveTabMessage(value: unknown): value is ScanActiveTabMessage {
+  return (
+    isRecord(value) &&
+    value.type === "SCAN_ACTIVE_TAB" &&
+    (value.force === undefined || typeof value.force === "boolean")
+  );
 }
 
 export function isPrepareNdrExperienceRowsMessage(
@@ -223,11 +315,97 @@ function isFillInstruction(value: unknown): value is FillInstruction {
     value.confidence >= 0 &&
     value.confidence <= 1 &&
     (value.optionValue === undefined || typeof value.optionValue === "string") &&
+    (value.optionLabel === undefined || typeof value.optionLabel === "string") &&
     (value.optionFieldKey === undefined || typeof value.optionFieldKey === "string") &&
     (value.dependentOnFieldKey === undefined || typeof value.dependentOnFieldKey === "string") &&
+    (value.dependentFieldKeys === undefined ||
+      (Array.isArray(value.dependentFieldKeys) &&
+        value.dependentFieldKeys.length <= 500 &&
+        value.dependentFieldKeys.every((key) => typeof key === "string"))) &&
     (value.dependentOptionTimeoutMs === undefined ||
       (isNonNegativeInteger(value.dependentOptionTimeoutMs) &&
         value.dependentOptionTimeoutMs <= 30_000))
+  );
+}
+
+function isLearningInputs(value: unknown): value is ProfileLearningPreviewMessage["fields"] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 200 &&
+    value.every((input) => {
+      if (
+        !isRecord(input) ||
+        typeof input.id !== "string" ||
+        !/^field-v1-[0-9a-f]{16}$/u.test(input.id) ||
+        !Array.isArray(input.fields) ||
+        input.fields.length === 0 ||
+        input.fields.length > 30 ||
+        (input.value !== undefined &&
+          (typeof input.value !== "string" || input.value.length > 5000))
+      ) {
+        return false;
+      }
+      return input.fields.every(isLearningFieldDescriptor);
+    })
+  );
+}
+
+function isLearningFormFields(value: unknown): value is FormFieldDescriptor[] {
+  return Array.isArray(value) && value.length <= 2000 && value.every(isLearningFieldDescriptor);
+}
+
+function isLearningFieldDescriptor(value: unknown): value is FormFieldDescriptor {
+  if (
+    !isRecord(value) ||
+    typeof value.key !== "string" ||
+    !["input", "textarea", "select"].includes(String(value.elementTag)) ||
+    typeof value.inputType !== "string" ||
+    typeof value.name !== "string" ||
+    typeof value.id !== "string" ||
+    typeof value.placeholder !== "string" ||
+    typeof value.associatedLabel !== "string" ||
+    typeof value.ariaLabel !== "string" ||
+    typeof value.nearbyText !== "string" ||
+    typeof value.required !== "boolean" ||
+    !["empty", "set", "not-applicable"].includes(String(value.currentValueStatus)) ||
+    !Array.isArray(value.selectOptions) ||
+    typeof value.selectOptionsTruncated !== "boolean" ||
+    typeof value.parentSectionHeading !== "string" ||
+    typeof value.formIdentifier !== "string" ||
+    !isRecord(value.domContext) ||
+    !isRecord(value.normalized) ||
+    (value.matchStatus !== "unknown" && value.matchStatus !== "unsupported") ||
+    typeof value.dependentDropdown !== "boolean" ||
+    typeof value.controlsDependentDropdowns !== "boolean"
+  ) {
+    return false;
+  }
+  return (
+    value.selectOptions.length <= 100 &&
+    value.selectOptions.every(
+      (option) =>
+        isRecord(option) &&
+        typeof option.label === "string" &&
+        typeof option.value === "string",
+    ) &&
+    typeof value.normalized.label === "string" &&
+    typeof value.normalized.name === "string" &&
+    typeof value.normalized.id === "string" &&
+    typeof value.normalized.placeholder === "string" &&
+    typeof value.normalized.ariaLabel === "string" &&
+    typeof value.normalized.sectionHeading === "string" &&
+    typeof value.normalized.nearbyText === "string" &&
+    typeof value.normalized.combinedText === "string" &&
+    Array.isArray(value.normalized.tokens) &&
+    value.normalized.tokens.every((token) => typeof token === "string")
+  );
+}
+
+function isIdList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 200 &&
+    value.every((id) => typeof id === "string" && /^field-v1-[0-9a-f]{16}$/u.test(id))
   );
 }
 

@@ -72,7 +72,7 @@ export function BackupSection({
 
     try {
       const serialized = await createEncryptedBackup(
-        profile,
+        { profiles: await profileStore.getProfiles(), activeProfileId: await profileStore.getActiveProfileId() },
         exportPassword,
         chrome.runtime.getManifest().version,
       );
@@ -172,11 +172,10 @@ export function BackupSection({
         return;
       }
 
-      const restoredProfile = await restoreProfileSafely(
-        profileStore,
-        decryptedBackup.profile,
-        existingProfile !== null,
-      );
+      const restoredProfile = decryptedBackup.collection
+        ? (await profileStore.saveCollection(decryptedBackup.collection), await profileStore.getProfile())
+        : await restoreProfileSafely(profileStore, decryptedBackup.profile, existingProfile !== null);
+      if (!restoredProfile) throw new Error("The backup did not contain an active profile.");
       onProfileImported(restoredProfile);
       setDecryptedBackup(null);
       setBackupText("");

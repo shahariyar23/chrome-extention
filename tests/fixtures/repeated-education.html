@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <body>
+    <form id="generic-education">
+      <section>
+        <h2>Education history</h2>
+        <div id="education-rows">
+          <fieldset class="education-row">
+            <legend>Education record</legend>
+            <label>Examination <input name="education[0][examination]"></label>
+            <label>Institution <input name="education[0][institution]"></label>
+            <label>Passing year <input name="education[0][passing_year]" type="number"></label>
+          </fieldset>
+          <fieldset class="education-row">
+            <legend>Education record</legend>
+            <label>Examination <input name="education[1][examination]"></label>
+            <label>Institution <input name="education[1][institution]"></label>
+            <label>Passing year <input name="education[1][passing_year]" type="number"></label>
+          </fieldset>
+          <fieldset class="education-row">
+            <legend>Education record</legend>
+            <label>Examination <input name="education[2][examination]"></label>
+            <label>Institution <input name="education[2][institution]"></label>
+            <label>Passing year <input name="education[2][passing_year]" type="number"></label>
+          </fieldset>
+          <fieldset class="education-row">
+            <legend>Education record</legend>
+            <label>Examination <input name="education[3][examination]"></label>
+            <label>Institution <input name="education[3][institution]"></label>
+            <label>Passing year <input name="education[3][passing_year]" type="number"></label>
+          </fieldset>
+        </div>
+        <button id="add-education" type="button">Add education</button>
+      </section>
+      <section>
+        <h2>Additional qualifications</h2>
+        <div id="qualification-rows">
+          <fieldset class="qualification-row">
+            <legend>Qualification record</legend>
+            <label>Qualification <input name="qualification[0][title]"></label>
+            <label>Issuer <input name="qualification[0][issuer]"></label>
+          </fieldset>
+          <fieldset class="qualification-row">
+            <legend>Qualification record</legend>
+            <label>Qualification <input name="qualification[1][title]"></label>
+            <label>Issuer <input name="qualification[1][issuer]"></label>
+          </fieldset>
+        </div>
+      </section>
+    </form>
+  </body>
+</html>

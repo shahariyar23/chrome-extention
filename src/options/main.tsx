@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ZodError } from "zod";
 import { createEmptyProfile, type PersonalProfile, type ProfileValidationIssue } from "../profile/schema";
 import { profileStore } from "../storage/chrome-profile-store";
+import type { StoredProfile } from "../storage/profile-store";
 import { matchingPreferencesStore } from "../storage/chrome-profile-store";
 import {
   DEFAULT_MATCHING_PREFERENCES,
@@ -62,6 +63,8 @@ function Options() {
   const [saveError, setSaveError] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
   const [validationIssues, setValidationIssues] = useState<ProfileValidationIssue[]>([]);
+  const [profiles, setProfiles] = useState<StoredProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,10 +72,12 @@ function Options() {
     async function loadProfile() {
       try {
         await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-        const profile = await profileStore.getProfile();
+        const [profile, profileList, activeId] = await Promise.all([profileStore.getProfile(), profileStore.getProfiles(), profileStore.getActiveProfileId()]);
         if (!cancelled) {
           setSavedProfile(profile);
           setDraft(profile ?? emptyProfile);
+          setProfiles(profileList);
+          setActiveProfileId(activeId);
         }
       } catch (error) {
         if (!cancelled) {
@@ -126,6 +131,34 @@ function Options() {
     setSaveMessage("Unsaved changes discarded.");
   }
 
+  async function selectProfile(id: string) {
+    if (id === activeProfileId) return;
+    if (hasUnsavedChanges && !window.confirm("Discard unsaved changes and switch profiles?")) return;
+    try {
+      const selected = await profileStore.setActiveProfile(id);
+      setActiveProfileId(selected.id); setSavedProfile(selected.profile); setDraft(selected.profile);
+      setValidationIssues([]); setSaveError(""); setSaveMessage(`Editing ${selected.name}.`);
+    } catch { setSaveError("Could not switch profiles."); }
+  }
+  async function addProfile(duplicate = false) {
+    const name = window.prompt(duplicate ? "Name for the duplicated profile:" : "Name for the new profile:", duplicate ? `${profiles.find((p) => p.id === activeProfileId)?.name ?? "Profile"} copy` : `Profile ${profiles.length + 1}`);
+    if (name === null) return;
+    try {
+      const entry = await profileStore.createProfile(name, duplicate ? draft : undefined);
+      setProfiles(await profileStore.getProfiles()); setActiveProfileId(entry.id); setSavedProfile(entry.profile); setDraft(entry.profile);
+      setSaveMessage(`${duplicate ? "Duplicated" : "Created"} ${entry.name}.`);
+    } catch { setSaveError("Could not create the profile. Names cannot be empty."); }
+  }
+  async function renameActiveProfile() {
+    const current = profiles.find((p) => p.id === activeProfileId); if (!current) return;
+    const name = window.prompt("Profile name:", current.name); if (name === null) return;
+    try { await profileStore.renameProfile(current.id, name); setProfiles(await profileStore.getProfiles()); setSaveMessage("Profile renamed."); } catch { setSaveError("Could not rename the profile. Names cannot be empty."); }
+  }
+  async function deleteActiveProfile() {
+    const current = profiles.find((p) => p.id === activeProfileId); if (!current || !window.confirm(`Delete profile “${current.name}”? This cannot be undone.`)) return;
+    try { await profileStore.deleteStoredProfile(current.id); const [next, list, id] = await Promise.all([profileStore.getProfile(), profileStore.getProfiles(), profileStore.getActiveProfileId()]); setProfiles(list); setActiveProfileId(id); setSavedProfile(next); setDraft(next ?? emptyProfile); setSaveMessage("Profile deleted."); } catch { setSaveError("Could not delete the profile."); }
+  }
+
   async function saveChanges() {
     setSaving(true);
     setSaveError("");
@@ -167,7 +200,9 @@ function Options() {
     setSaveMessage("");
 
     try {
-      await profileStore.deleteProfile();
+      await profileStore.deleteAllProfiles();
+      setProfiles([]);
+      setActiveProfileId(null);
       setSavedProfile(null);
       setDraft(emptyProfile);
       setValidationIssues([]);
@@ -335,6 +370,20 @@ function Options() {
             </div>
           )}
         </div>
+
+        {!loading && !loadError && (
+          <Panel className="mb-5 max-w-3xl">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="min-w-48 flex-1 text-sm font-medium text-slate-700">Active profile
+                <select className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2" onChange={(event) => void selectProfile(event.target.value)} value={activeProfileId ?? ""}>
+                  {profiles.length === 0 ? <option value="">No profile</option> : profiles.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                </select>
+              </label>
+              <Button onClick={() => void addProfile()} type="button" variant="secondary">Add profile</Button>
+              {savedProfile && <><Button onClick={() => void addProfile(true)} type="button" variant="quiet">Duplicate</Button><Button onClick={() => void renameActiveProfile()} type="button" variant="quiet">Rename</Button><Button className="text-red-700" onClick={() => void deleteActiveProfile()} type="button" variant="quiet">Delete</Button></>}
+            </div>
+          </Panel>
+        )}
 
         {loading ? (
           <Panel className="max-w-3xl">

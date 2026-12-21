@@ -33,6 +33,7 @@ export interface WebsiteAdapter {
   fieldAliases: readonly ProfileFieldAliasRule[];
   optionAliases: readonly ProfileOptionAliasRule[];
   reviewProfileFields: readonly string[];
+  conditionallyHiddenFieldNames?: readonly string[];
   dependentFields: readonly DependentFieldRule[];
   repeatedSections: readonly RepeatedSectionRule[];
   optionalSections: readonly {

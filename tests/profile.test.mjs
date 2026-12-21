@@ -185,6 +185,34 @@ test("profile store creates, edits, deletes, and persists records through its st
   assert.equal(area.has(PROFILE_STORAGE_KEY), false);
 });
 
+test("editing one education record preserves all other education records on reload", async () => {
+  const area = createMemoryArea();
+  const store = createProfileStore(area);
+  const profile = createEmptyProfile();
+  profile.education.push(
+    { id: "ssc", educationLevel: "SSC", rollNumber: "123456", passingYear: 2019 },
+    { id: "hsc", educationLevel: "HSC", rollNumber: "789012", passingYear: 2021 },
+    { id: "graduation", educationLevel: "Graduation", passingYear: 2026 },
+    { id: "masters", educationLevel: "Masters", passingYear: 2028 },
+  );
+  await store.saveProfile(profile);
+
+  await store.updateProfile((current) => ({
+    ...current,
+    education: current.education.map((record) =>
+      record.id === "ssc" ? { ...record, passingYear: 2020 } : record,
+    ),
+  }));
+  const reloaded = await createProfileStore(area).getProfile();
+
+  assert.equal(reloaded?.education.find((record) => record.id === "ssc")?.passingYear, 2020);
+  assert.equal(reloaded?.education.find((record) => record.id === "ssc")?.rollNumber, "123456");
+  assert.equal(reloaded?.education.find((record) => record.id === "hsc")?.passingYear, 2021);
+  assert.equal(reloaded?.education.find((record) => record.id === "hsc")?.rollNumber, "789012");
+  assert.equal(reloaded?.education.find((record) => record.id === "graduation")?.passingYear, 2026);
+  assert.equal(reloaded?.education.find((record) => record.id === "masters")?.passingYear, 2028);
+});
+
 test("serialized updates preserve concurrent section edits", async () => {
   const store = createProfileStore(createMemoryArea());
 
@@ -202,6 +230,21 @@ test("serialized updates preserve concurrent section edits", async () => {
   const profile = await store.getProfile();
   assert.equal(profile?.education.length, 1);
   assert.equal(profile?.employment.length, 1);
+});
+
+test("learning updates require an existing profile and do not create one implicitly", async () => {
+  const area = createMemoryArea();
+  const store = createProfileStore(area);
+
+  await assert.rejects(
+    store.updateExistingProfile((current) => ({
+      ...current,
+      personal: { ...current.personal, fullNameEnglish: "Synthetic Applicant" },
+    })),
+    /Create a profile before saving learned information/,
+  );
+  assert.equal(await store.getProfile(), null);
+  assert.equal(area.has(PROFILE_STORAGE_KEY), false);
 });
 
 test("linking the permanent address does not overwrite its stored values", () => {
@@ -223,4 +266,25 @@ test("invalid profiles are rejected before storage writes", () => {
 
   assert.throws(() => store.saveProfile(invalid));
   assert.equal(area.has(PROFILE_STORAGE_KEY), false);
+});
+
+test("legacy data migrates into an isolated active profile and profiles can switch", async () => {
+  const area = createMemoryArea();
+  const legacy = createEmptyProfile();
+  legacy.personal.fullNameEnglish = "First Applicant";
+  await area.set({ [PROFILE_STORAGE_KEY]: legacy });
+  const store = createProfileStore(area);
+  const first = await store.getActiveStoredProfile();
+  assert.equal(first?.profile.personal.fullNameEnglish, "First Applicant");
+
+  const second = await store.createProfile("Second Applicant");
+  await store.updateProfile((current) => ({
+    ...current,
+    personal: { ...current.personal, fullNameEnglish: "Second Applicant" },
+  }));
+  await store.setActiveProfile(first.id);
+  assert.equal((await store.getProfile())?.personal.fullNameEnglish, "First Applicant");
+  await store.setActiveProfile(second.id);
+  assert.equal((await store.getProfile())?.personal.fullNameEnglish, "Second Applicant");
+  assert.equal((await store.getProfiles()).length, 2);
 });

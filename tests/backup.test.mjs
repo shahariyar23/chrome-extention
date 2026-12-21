@@ -63,6 +63,22 @@ test("export creates an encrypted JSON backup with metadata and a clear filename
   assert.ok(container.ciphertext);
 });
 
+test("multi-profile backups retain every profile and the active selection", async () => {
+  const second = createEmptyProfile();
+  second.personal.fullNameEnglish = "Second Applicant";
+  const serialized = await createEncryptedBackup({
+    profiles: [
+      { id: "first", name: "First Applicant", profile },
+      { id: "second", name: "Second Applicant", profile: second },
+    ],
+    activeProfileId: "second",
+  }, PASSWORD, "0.1.0", "2026-12-19T10:30:00.000Z");
+  const restored = await decryptBackup(serialized, PASSWORD);
+  assert.equal(restored.collection?.profiles.length, 2);
+  assert.equal(restored.collection?.activeProfileId, "second");
+  assert.equal(restored.profile.personal.fullNameEnglish, "Second Applicant");
+});
+
 test("encrypted backup imports to the complete validated profile", async () => {
   const restored = await decryptBackup(serializedBackup, PASSWORD);
 

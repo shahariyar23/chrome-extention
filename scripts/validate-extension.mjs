@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { Script } from "node:vm";
 
 const outputDirectory = resolve("dist");
 const manifest = JSON.parse(
@@ -8,6 +9,7 @@ const manifest = JSON.parse(
 );
 const outputFiles = new Set(await readdir(outputDirectory));
 const serviceWorker = await readFile(resolve(outputDirectory, "service-worker.js"), "utf8");
+const contentScript = await readFile(resolve(outputDirectory, "content.js"), "utf8");
 
 assert.equal(manifest.manifest_version, 3, "The extension must use Manifest V3.");
 assert.equal(manifest.background?.service_worker, "service-worker.js");
@@ -25,6 +27,15 @@ assert.ok(outputFiles.has("content.js"), "The on-demand content script must be b
 assert.ok(
   /files:\[`content\.js`\]/.test(serviceWorker),
   "The service worker must inject the content script only after a scan request.",
+);
+assert.doesNotThrow(
+  () => new Script(contentScript, { filename: "dist/content.js" }),
+  "The injected content script must be valid classic JavaScript with no module imports or exports.",
+);
+assert.doesNotMatch(
+  contentScript,
+  /\bimport\s*\(/,
+  "The injected content script must not rely on dynamic module imports.",
 );
 assert.ok(outputFiles.has("popup.html"), "The popup page must be built.");
 assert.ok(outputFiles.has("options.html"), "The options page must be built.");

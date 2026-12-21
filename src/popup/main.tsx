@@ -10,10 +10,10 @@ import {
 } from "../adapters/website-context";
 import type { AdapterResolution } from "../adapters/types";
 import {
+  buildApprovedFieldMappings,
   buildFillInstructions,
   matchProfileToFields,
 } from "../matching/match-fields";
-import { createOptionSignature } from "../matching/field-signatures";
 import {
   DEFAULT_MATCHING_PREFERENCES,
   type MatchProposal,
@@ -23,6 +23,7 @@ import {
 } from "../matching/types";
 import { countMeaningfulEmploymentRecords } from "../matching/profile-fields";
 import { createEmptyProfile, type PersonalProfile } from "../profile/schema";
+import type { StoredProfile } from "../storage/profile-store";
 import {
   isFillActiveTabResponse,
   isScanActiveTabResponse,
@@ -45,25 +46,27 @@ function Popup() {
   const [site, setSite] = useState("Checking current page…");
   const [profileStatus, setProfileStatus] = useState("Checking profile…");
   const [scanMessage, setScanMessage] = useState("");
-  const [scanning, setScanning] = useState(false);
+  const [scanning, setScanning] = useState(true);
   const [scanResult, setScanResult] = useState<FormDetectionResult | null>(null);
   const [profile, setProfile] = useState<PersonalProfile | null>(null);
+  const [profiles, setProfiles] = useState<StoredProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [preferences, setPreferences] = useState<MatchingPreferences>(DEFAULT_MATCHING_PREFERENCES);
   const [reviewChoices, setReviewChoices] = useState<Record<string, ReviewChoice>>({});
-  const [rememberChoices, setRememberChoices] = useState<Record<string, boolean>>({});
   const [siteContext, setSiteContext] = useState<SiteMappingContext | null>(null);
   const [approvedMappings, setApprovedMappings] = useState<ApprovedFieldMapping[]>([]);
   const [mappingContextKey, setMappingContextKey] = useState("");
   const [mappingLoading, setMappingLoading] = useState(false);
   const [mappingError, setMappingError] = useState("");
   const [mappingMessage, setMappingMessage] = useState("");
-  const [mappingSaving, setMappingSaving] = useState(false);
   const [tabId, setTabId] = useState<number | null>(null);
   const [operationBusy, setOperationBusy] = useState(false);
   const [operationMessage, setOperationMessage] = useState("");
   const [operationErrors, setOperationErrors] = useState<string[]>([]);
   const [undoAvailable, setUndoAvailable] = useState(false);
   const tabIdRef = useRef<number | null>(null);
+  const scanPromiseRef = useRef<Promise<void> | null>(null);
+  const autoScanStartedRef = useRef(false);
 
   const adapterResolution = useMemo<AdapterResolution | null>(
     () =>
@@ -144,13 +147,17 @@ function Popup() {
           setSiteContext(updatedContext);
         }
         setReviewChoices({});
-        setRememberChoices({});
         setUndoAvailable(message.undoAvailable);
         setOperationErrors([]);
         setScanMessage("Form fields changed; scan results have been updated.");
       }
     };
     chrome.runtime.onMessage.addListener(handleScanUpdate);
+
+    if (!autoScanStartedRef.current) {
+      autoScanStartedRef.current = true;
+      void scanForm();
+    }
 
     void chrome.tabs
       .query({ active: true, currentWindow: true })
@@ -160,11 +167,15 @@ function Popup() {
     void chrome.storage.local
       .setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })
       .then(async () => {
-        const [savedProfile, savedPreferences] = await Promise.all([
+        const [savedProfile, savedProfiles, savedActiveId, savedPreferences] = await Promise.all([
           profileStore.getProfile(),
+          profileStore.getProfiles(),
+          profileStore.getActiveProfileId(),
           matchingPreferencesStore.get(),
         ]);
         setProfile(savedProfile);
+        setProfiles(savedProfiles);
+        setActiveProfileId(savedActiveId);
         setPreferences(savedPreferences);
         setProfileStatus(savedProfile ? "Profile saved" : "Profile not set up");
       })
@@ -212,18 +223,37 @@ function Popup() {
     };
   }, [adapterResolution, mappingKey]);
 
-  async function scanForm() {
+  async function scanForm(force = false) {
+    if (scanPromiseRef.current) {
+      await scanPromiseRef.current;
+      return;
+    }
+    const request = runScan(force);
+    scanPromiseRef.current = request;
+    try {
+      await request;
+    } finally {
+      if (scanPromiseRef.current === request) {
+        scanPromiseRef.current = null;
+      }
+    }
+  }
+
+  async function runScan(force: boolean) {
     setScanning(true);
+    setMappingLoading(false);
     setScanResult(null);
-    setScanMessage("");
+    setScanMessage("Scanning form...");
     setOperationMessage("");
     setMappingMessage("");
+    setMappingError("");
     setOperationErrors([]);
     setReviewChoices({});
 
     try {
       const response: unknown = await chrome.runtime.sendMessage({
         type: "SCAN_ACTIVE_TAB",
+        force,
       });
 
       if (!isScanActiveTabResponse(response)) {
@@ -236,9 +266,10 @@ function Popup() {
       if (tabIdRef.current !== response.tabId) {
         setUndoAvailable(false);
       }
+      setMappingLoading(true);
       setScanResult(response.result);
       setSiteContext(response.siteContext);
-      setSite(response.siteContext.hostname);
+      setSite(getWebsiteDisplayName(response.siteContext.hostname));
       setTabId(response.tabId);
       tabIdRef.current = response.tabId;
       setUndoAvailable(response.undoAvailable);
@@ -247,89 +278,12 @@ function Popup() {
           ? "No eligible form fields found on this page."
           : `Detected ${response.result.totalDetectedFields} eligible field${response.result.totalDetectedFields === 1 ? "" : "s"}.`,
       );
-      setRememberChoices({});
     } catch (error) {
       setScanMessage(error instanceof Error ? error.message : "Could not scan this page.");
     } finally {
       setScanning(false);
     }
 
-  }
-
-  async function saveWebsiteMappings() {
-    if (!adapterResolution || mappingSaving) {
-      return;
-    }
-
-    const mappings = proposals.flatMap((proposal) => {
-      if (!rememberChoices[proposal.id]) {
-        return [];
-      }
-      const reviewChoice = reviewChoices[proposal.id];
-      const profileKey =
-        proposal.status === "high"
-          ? proposal.selectedProfileKey
-          : reviewChoice?.approved
-            ? reviewChoice.profileKey
-            : undefined;
-      if (!profileKey) {
-        return [];
-      }
-      const candidate = proposal.candidates.find((item) => item.profileKey === profileKey);
-      const optionValue = reviewChoice?.optionValue ?? candidate?.optionValue;
-      const optionFieldKey = reviewChoice?.optionFieldKey ?? candidate?.optionFieldKey;
-      const selectedOption =
-        optionValue === undefined
-          ? undefined
-          : proposal.matchingOptions.find(
-              (option) =>
-                option.value === optionValue &&
-                (option.fieldKey ?? "") === (optionFieldKey ?? ""),
-            );
-      return [
-        {
-          fieldSignature: proposal.fieldSignature,
-          profileKey,
-          ...(selectedOption
-            ? {
-                optionSignature: createOptionSignature(
-                  selectedOption.label,
-                  selectedOption.value,
-                ),
-              }
-            : {}),
-        },
-      ];
-    });
-    if (mappings.length === 0) {
-      setMappingMessage("Select a mapping that you have approved before saving.");
-      return;
-    }
-
-    setMappingSaving(true);
-    setMappingMessage("");
-    try {
-      await websiteMappingStore.saveApprovedMappings(
-        adapterResolution.context,
-        adapterResolution.fingerprint,
-        mappings,
-      );
-      const refreshed = await websiteMappingStore.getApprovedMappings(
-        adapterResolution.context,
-        adapterResolution.fingerprint,
-      );
-      setApprovedMappings(refreshed);
-      setMappingContextKey(mappingKey);
-      setMappingMessage(
-        `Saved ${mappings.length} approved mapping${mappings.length === 1 ? "" : "s"} locally for this form.`,
-      );
-    } catch (error) {
-      setMappingMessage(
-        error instanceof Error ? error.message : "Could not save website mappings.",
-      );
-    } finally {
-      setMappingSaving(false);
-    }
   }
 
   async function prepareNdrExperienceRows(additionalRows: number) {
@@ -353,7 +307,7 @@ function Popup() {
         throw new Error(response.error);
       }
       const addedRows = response.rowsAdded;
-      await scanForm();
+      await scanForm(true);
       setOperationMessage(
         `Added ${addedRows} experience row${addedRows === 1 ? "" : "s"}. Scan the updated fields before filling.`,
       );
@@ -390,6 +344,39 @@ function Popup() {
 
       const result = response.result;
       setUndoAvailable(result.undoAvailable);
+      setMappingMessage("");
+      const confirmedMappings = buildApprovedFieldMappings(proposals, reviewChoices);
+      if (confirmedMappings.length > 0) {
+        if (!adapterResolution) {
+          setMappingError(
+            "The website context was unavailable, so reviewed mappings were not saved.",
+          );
+        } else {
+          try {
+            await websiteMappingStore.saveApprovedMappings(
+              adapterResolution.context,
+              adapterResolution.fingerprint,
+              confirmedMappings,
+            );
+            const refreshed = await websiteMappingStore.getApprovedMappings(
+              adapterResolution.context,
+              adapterResolution.fingerprint,
+            );
+            setApprovedMappings(refreshed);
+            setMappingContextKey(mappingKey);
+            setMappingError("");
+            setMappingMessage(
+              `Saved ${confirmedMappings.length} reviewed mapping${confirmedMappings.length === 1 ? "" : "s"} locally for this form.`,
+            );
+          } catch (error) {
+            setMappingError(
+              error instanceof Error
+                ? `Reviewed mappings could not be saved: ${error.message}`
+                : "Reviewed mappings could not be saved.",
+            );
+          }
+        }
+      }
       setOperationMessage(
         result.success
           ? `Filled ${result.filledFieldCount} field${result.filledFieldCount === 1 ? "" : "s"}.`
@@ -449,6 +436,21 @@ function Popup() {
     }
   }
 
+  async function switchProfile(id: string) {
+    if (id === activeProfileId) return;
+    try {
+      const selected = await profileStore.setActiveProfile(id);
+      setActiveProfileId(selected.id);
+      setProfile(selected.profile);
+      setReviewChoices({});
+      setOperationMessage("");
+      setOperationErrors([]);
+      setScanMessage(`Active profile changed to ${selected.name}. Review the refreshed preview, then choose Fill Form.`);
+    } catch (error) {
+      setScanMessage(error instanceof Error ? error.message : "Could not switch profiles.");
+    }
+  }
+
   const profileIsSaved = profileStatus === "Profile saved";
   const experienceProfileRecordCount = profile
     ? countMeaningfulEmploymentRecords(profile)
@@ -461,6 +463,11 @@ function Popup() {
     0,
     experienceProfileRecordCount - ndrExperienceRows,
   );
+  const formDetected = (scanResult?.totalDetectedFields ?? 0) > 0;
+  const scanLoading =
+    scanning || mappingLoading || profileStatus === "Checking profile...";
+  const matchedProfileFieldCount = fillInstructions.length;
+  const unmatchedFieldCount = Math.max(0, proposals.length - matchedProfileFieldCount);
 
   return (
     <main className="w-[360px] bg-[#f5f8f8] p-5">
@@ -476,6 +483,64 @@ function Popup() {
           <SettingsIcon />
         </button>
       </header>
+
+      <Panel className="mb-3" aria-label="Active profile">
+        <img
+          alt="Applicant ready to complete a job application"
+          className="mx-auto mb-2 h-28 w-full object-contain"
+          src={chrome.runtime.getURL("images/job-ready-illustration.png")}
+        />
+        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400" htmlFor="active-profile">Active profile</label>
+        <select
+          className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
+          id="active-profile"
+          onChange={(event) => void switchProfile(event.target.value)}
+          value={activeProfileId ?? ""}
+        >
+          {profiles.length === 0 ? <option value="">No saved profile</option> : profiles.map((entry) => <option key={entry.id} value={entry.id}>{entry.name} (active)</option>)}
+        </select>
+        <div className="mt-3 flex gap-2">
+          <Button className="flex-1" onClick={() => openOptions("personal-profile")} type="button" variant="secondary">Add New Profile</Button>
+          <Button className="flex-1" onClick={() => openOptions("settings")} type="button" variant="quiet">Manage Profiles</Button>
+        </div>
+      </Panel>
+
+      <Panel aria-label="Automatic form scan" className="mb-3">
+        {scanLoading ? (
+          <p aria-live="polite" className="flex items-center gap-2 text-sm text-slate-600" role="status">
+            <SpinnerIcon />
+            Scanning form...
+          </p>
+        ) : formDetected ? (
+          <>
+            <div className="flex items-center gap-2">
+              <span aria-hidden="true" className="font-bold text-teal-700">✓</span>
+              <h2 className="text-sm font-semibold text-slate-900">Form Detected</h2>
+            </div>
+            <p className="mt-2 truncate text-xs text-slate-600">
+              Website: <span className="font-semibold text-slate-800">{site}</span>
+            </p>
+            <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+              <ScanMetric label="Matched profile fields" value={matchedProfileFieldCount} />
+              <ScanMetric label="Unmatched fields" value={unmatchedFieldCount} />
+            </dl>
+            <Button
+              fullWidth
+              className="mt-3 min-h-11"
+              disabled={operationBusy || mappingLoading || matchedProfileFieldCount === 0}
+              onClick={() => void fillMatchedFields()}
+              type="button"
+              variant="primary"
+            >
+              {operationBusy ? "Working…" : "Fill Form"}
+            </Button>
+          </>
+        ) : (
+          <p aria-live="polite" className="text-sm text-slate-600" role="status">
+            No supported application form detected.
+          </p>
+        )}
+      </Panel>
 
       <Panel className="mb-3">
         <div className="mb-4 flex items-start justify-between gap-3">
@@ -512,7 +577,7 @@ function Popup() {
         </Button>
       </Panel>
 
-      <Button fullWidth className="min-h-11" disabled={scanning} onClick={() => void scanForm()} variant="primary">
+      <Button fullWidth className="min-h-11" disabled={scanning} onClick={() => void scanForm(true)} variant="primary">
         <ScanIcon />
         {scanning ? "Scanning…" : "Scan Form"}
       </Button>
@@ -529,24 +594,17 @@ function Popup() {
           mappingError={mappingError}
           mappingLoading={mappingLoading}
           mappingMessage={mappingMessage}
-          mappingSaving={mappingSaving}
           onApproveReview={(proposal, choice) => {
             setReviewChoices((current) => ({ ...current, [proposal.id]: choice }));
-            setRememberChoices((current) => ({ ...current, [proposal.id]: false }));
           }}
           onFill={() => void fillMatchedFields()}
           onPrepareExperienceRows={() => void prepareNdrExperienceRows(Math.min(additionalExperienceRows, 10))}
-          onRemember={(proposal, remember) =>
-            setRememberChoices((current) => ({ ...current, [proposal.id]: remember }))
-          }
-          onSaveMappings={() => void saveWebsiteMappings()}
           onUndo={() => void undoLastFill()}
           operationBusy={operationBusy}
           operationErrors={operationErrors}
           operationMessage={operationMessage}
           proposals={proposals}
           result={scanResult}
-          rememberChoices={rememberChoices}
           reviewChoices={reviewChoices}
           undoAvailable={undoAvailable}
         />
@@ -559,13 +617,10 @@ function ScanResults({
   result,
   proposals,
   reviewChoices,
-  rememberChoices,
   onApproveReview,
-  onRemember,
   fillCount,
   onFill,
   onPrepareExperienceRows,
-  onSaveMappings,
   onUndo,
   adapterResolution,
   additionalExperienceRows,
@@ -573,7 +628,6 @@ function ScanResults({
   mappingError,
   mappingLoading,
   mappingMessage,
-  mappingSaving,
   undoAvailable,
   operationBusy,
   operationMessage,
@@ -582,13 +636,10 @@ function ScanResults({
   result: FormDetectionResult;
   proposals: MatchProposal[];
   reviewChoices: Record<string, ReviewChoice>;
-  rememberChoices: Record<string, boolean>;
   onApproveReview: (proposal: MatchProposal, choice: ReviewChoice) => void;
-  onRemember: (proposal: MatchProposal, remember: boolean) => void;
   fillCount: number;
   onFill: () => void;
   onPrepareExperienceRows: () => void;
-  onSaveMappings: () => void;
   onUndo: () => void;
   adapterResolution: AdapterResolution | null;
   additionalExperienceRows: number;
@@ -596,7 +647,6 @@ function ScanResults({
   mappingError: string;
   mappingLoading: boolean;
   mappingMessage: string;
-  mappingSaving: boolean;
   undoAvailable: boolean;
   operationBusy: boolean;
   operationMessage: string;
@@ -605,16 +655,8 @@ function ScanResults({
   const highConfidence = proposals.filter((proposal) => proposal.status === "high");
   const reviewRequired = proposals.filter((proposal) => proposal.status === "review");
   const unknown = proposals.filter((proposal) => proposal.status === "unknown");
+  const reviewSuggestions = [...reviewRequired, ...unknown];
   const unsupported = proposals.filter((proposal) => proposal.status === "unsupported");
-  const saveableMappingCount = proposals.filter((proposal) => {
-    if (!rememberChoices[proposal.id]) {
-      return false;
-    }
-    return proposal.status === "high"
-      ? Boolean(proposal.selectedProfileKey)
-      : Boolean(reviewChoices[proposal.id]?.approved);
-  }).length;
-  const canRememberMappings = adapterResolution !== null;
 
   return (
     <Panel aria-label="Form scan results" className="mt-4 max-h-[420px] overflow-y-auto p-4">
@@ -630,9 +672,10 @@ function ScanResults({
       </dl>
 
       <p className="mt-3 text-xs leading-5 text-slate-500">
-        Matches are computed locally. High-confidence suggestions are eligible to fill; other
-        suggestions need your approval. Unknown fields can only be filled after a manual mapping
-        and explicit approval. Protected fields stay unchanged.
+        Matches are computed locally. High-confidence suggestions are included automatically.
+        Select mappings in the single review list, then click Fill Form; confirmed mappings are
+        remembered locally when you fill. Unknown fields stay empty until mapped, and
+        existing values and protected fields are left unchanged.
       </p>
 
       {adapterResolution && (
@@ -659,36 +702,18 @@ function ScanResults({
         label="Eligible high-confidence suggestions"
         proposals={highConfidence}
         reviewChoices={reviewChoices}
-        rememberChoices={rememberChoices}
-        canRememberMappings={canRememberMappings}
-        onRemember={onRemember}
         onApproveReview={onApproveReview}
       />
       <ProposalList
-        label="Suggestions requiring review"
-        proposals={reviewRequired}
+        label="Review suggestions"
+        proposals={reviewSuggestions}
         reviewChoices={reviewChoices}
-        rememberChoices={rememberChoices}
-        canRememberMappings={canRememberMappings}
-        onRemember={onRemember}
-        onApproveReview={onApproveReview}
-      />
-      <ProposalList
-        label="Unknown fields (manual mapping only)"
-        proposals={unknown}
-        reviewChoices={reviewChoices}
-        rememberChoices={rememberChoices}
-        canRememberMappings={canRememberMappings}
-        onRemember={onRemember}
         onApproveReview={onApproveReview}
       />
       <ProposalList
         label="Unsupported or protected fields"
         proposals={unsupported}
         reviewChoices={reviewChoices}
-        rememberChoices={rememberChoices}
-        canRememberMappings={canRememberMappings}
-        onRemember={onRemember}
         onApproveReview={onApproveReview}
       />
 
@@ -728,7 +753,7 @@ function ScanResults({
           type="button"
           variant="primary"
         >
-          {operationBusy ? "Working…" : `Fill Matched Fields (${fillCount})`}
+          {operationBusy ? "Working…" : `Fill Form (${fillCount})`}
         </Button>
         <Button
           className="min-w-0 px-3 text-xs"
@@ -741,19 +766,6 @@ function ScanResults({
         </Button>
       </div>
 
-      {saveableMappingCount > 0 && (
-        <Button
-          className="mt-2 w-full text-xs"
-          disabled={mappingSaving || operationBusy || mappingLoading}
-          onClick={onSaveMappings}
-          type="button"
-          variant="secondary"
-        >
-          {mappingSaving
-            ? "Saving mappings…"
-            : `Save ${saveableMappingCount} approved mapping${saveableMappingCount === 1 ? "" : "s"} for this form`}
-        </Button>
-      )}
       {mappingMessage && (
         <p aria-live="polite" className="mt-2 text-xs text-teal-800" role="status">
           {mappingMessage}
@@ -788,18 +800,12 @@ function ProposalList({
   label,
   proposals,
   reviewChoices,
-  rememberChoices,
-  canRememberMappings,
   onApproveReview,
-  onRemember,
 }: {
   label: string;
   proposals: MatchProposal[];
   reviewChoices: Record<string, ReviewChoice>;
-  rememberChoices: Record<string, boolean>;
-  canRememberMappings: boolean;
   onApproveReview: (proposal: MatchProposal, choice: ReviewChoice) => void;
-  onRemember: (proposal: MatchProposal, remember: boolean) => void;
 }) {
   if (proposals.length === 0) {
     return null;
@@ -809,20 +815,14 @@ function ProposalList({
     <section className="mt-4">
       <h3 className="text-xs font-semibold text-slate-700">{label} ({proposals.length})</h3>
       <ul className="mt-2 divide-y divide-slate-100">
-        {proposals.slice(0, 20).map((proposal) => (
+        {proposals.map((proposal) => (
           <ProposalRow
             key={proposal.id}
             onApprove={(choice) => onApproveReview(proposal, choice)}
-            onRemember={(remember) => onRemember(proposal, remember)}
             proposal={proposal}
-            remembered={Boolean(rememberChoices[proposal.id])}
-            canRememberMappings={canRememberMappings}
             reviewChoice={reviewChoices[proposal.id]}
           />
         ))}
-        {proposals.length > 20 && (
-          <li className="py-2 text-xs text-slate-500">And {proposals.length - 20} more fields.</li>
-        )}
       </ul>
     </section>
   );
@@ -831,26 +831,18 @@ function ProposalList({
 function ProposalRow({
   proposal,
   reviewChoice,
-  remembered,
-  canRememberMappings,
   onApprove,
-  onRemember,
 }: {
   proposal: MatchProposal;
   reviewChoice?: ReviewChoice;
-  remembered: boolean;
-  canRememberMappings: boolean;
   onApprove: (choice: ReviewChoice) => void;
-  onRemember: (remember: boolean) => void;
 }) {
-  const defaultProfileKey =
-    proposal.status === "high" ? proposal.selectedProfileKey : undefined;
+  const selectedProfileKey =
+    proposal.status === "high" ? proposal.selectedProfileKey : reviewChoice?.profileKey;
   const candidate =
     proposal.candidates.find(
-      (item) => item.profileKey === (reviewChoice?.profileKey ?? defaultProfileKey),
-    ) ??
-    (proposal.status === "review" ? proposal.candidates[0] : undefined);
-  const needsOption = candidate?.optionMatchStatus === "ambiguous";
+      (item) => item.profileKey === selectedProfileKey,
+    );
   const optionChoices =
     candidate?.optionMatchStatus === "unavailable"
       ? proposal.matchingOptions
@@ -858,25 +850,24 @@ function ProposalRow({
   const displayedOptions = optionChoices.filter(
     (option) => option.value.trim() && option.label.trim(),
   );
+  const requiresOptionChoice =
+    candidate?.optionMatchStatus === "ambiguous" ||
+    candidate?.optionMatchStatus === "unavailable";
   const selectedOption = displayedOptions.find(
     (option) =>
       option.value === reviewChoice?.optionValue &&
       (option.fieldKey ?? "") === (reviewChoice?.optionFieldKey ?? ""),
   );
-  const canApprove =
-    (proposal.status === "review" || proposal.status === "unknown") &&
-    Boolean(candidate) &&
-    (candidate?.optionMatchStatus !== "unavailable" || Boolean(selectedOption)) &&
-    (!needsOption || Boolean(selectedOption));
-  const canRemember =
-    canRememberMappings &&
-    Boolean(candidate) &&
-    (proposal.status === "high" || canApprove);
 
   return (
     <li className="py-2">
       <p className="break-words text-xs font-medium text-slate-800">{proposal.fieldLabel}</p>
       <p className="mt-1 text-[10px] text-slate-500">
+        {proposal.status === "unknown"
+          ? "Unknown · "
+          : proposal.status === "review"
+            ? "Needs review · "
+            : ""}
         {proposal.fieldType} · {Math.round(proposal.confidence * 100)}% · {proposal.reason}
       </p>
 
@@ -888,10 +879,10 @@ function ProposalRow({
             onChange={(event) =>
               onApprove({
                 profileKey: event.currentTarget.value,
-                approved: false,
+                approved: event.currentTarget.value !== "",
               })
             }
-            value={candidate?.profileKey ?? ""}
+            value={reviewChoice?.profileKey ?? ""}
           >
             <option value="">Choose a profile field</option>
             {proposal.candidates.map((item) => (
@@ -933,7 +924,7 @@ function ProposalRow({
                       : displayedOptions[Number(event.currentTarget.value)];
                   onApprove({
                     profileKey: candidate.profileKey,
-                    approved: false,
+                    approved: event.currentTarget.value !== "",
                     ...(option ? { optionValue: option.value } : {}),
                     ...(option?.fieldKey ? { optionFieldKey: option.fieldKey } : {}),
                   });
@@ -945,42 +936,20 @@ function ProposalRow({
                   <option key={`${option.fieldKey ?? ""}-${option.value}-${index}`} value={index}>
                     {option.label || option.value}
                   </option>
-                  ))}
+                ))}
               </select>
             </label>
           )}
-
           {(proposal.status === "review" || proposal.status === "unknown") && (
-            <label className="mt-2 flex items-start gap-1.5 text-[10px] text-slate-600">
-              <input
-                checked={Boolean(reviewChoice?.approved) && canApprove}
-                disabled={!canApprove}
-                onChange={(event) =>
-                  onApprove({
-                    profileKey: candidate.profileKey,
-                    approved: event.currentTarget.checked,
-                    ...(reviewChoice?.optionValue !== undefined
-                      ? { optionValue: reviewChoice.optionValue }
-                      : {}),
-                    ...(reviewChoice?.optionFieldKey
-                      ? { optionFieldKey: reviewChoice.optionFieldKey }
-                      : {}),
-                  })
-                }
-                type="checkbox"
-              />
-              I approve this mapping
-            </label>
-          )}
-          {canRemember && (
-            <label className="mt-2 flex items-start gap-1.5 text-[10px] text-slate-600">
-              <input
-                checked={remembered}
-                onChange={(event) => onRemember(event.currentTarget.checked)}
-                type="checkbox"
-              />
-              Remember this mapping for this form
-            </label>
+            <p className="mt-1 text-[10px] text-slate-500">
+              {candidate
+                ? requiresOptionChoice && displayedOptions.length === 0
+                  ? "No eligible option is available; this field will remain unchanged."
+                  : requiresOptionChoice && !selectedOption
+                    ? "Select a form option before this mapping is included."
+                    : "This selection is included when you click Fill Form."
+                : "Choose a profile field; unselected fields remain untouched."}
+            </p>
           )}
         </>
       ) : (
@@ -1009,10 +978,36 @@ function getSiteLabel(url: string | undefined): string {
     if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
       return "This page cannot be scanned";
     }
-    return parsedUrl.hostname;
+    return getWebsiteDisplayName(parsedUrl.hostname);
   } catch {
     return "Current page unavailable";
   }
+}
+
+function getWebsiteDisplayName(hostname: string): string {
+  return hostname.toLowerCase() === "ndr.teletalk.com.bd"
+    ? "NDR Teletalk"
+    : hostname;
+}
+
+function SpinnerIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-4 animate-spin text-teal-700"
+      fill="none"
+      viewBox="0 0 24 24"
+    >
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+      <path
+        className="opacity-75"
+        d="M4 12a8 8 0 0 1 8-8"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="4"
+      />
+    </svg>
+  );
 }
 
 function SettingsIcon() {

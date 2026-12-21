@@ -6,17 +6,16 @@ import { defineConfig } from "vite";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss()],
   build: {
     outDir: "dist",
-    emptyOutDir: true,
+    emptyOutDir: mode !== "development",
     rollupOptions: {
       input: {
         popup: resolve(root, "popup.html"),
         options: resolve(root, "options.html"),
         "service-worker": resolve(root, "src/background/service-worker.ts"),
-        content: resolve(root, "src/content/index.ts"),
       },
       output: {
         entryFileNames: "[name].js",
@@ -24,4 +23,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));
